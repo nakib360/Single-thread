@@ -2,6 +2,7 @@ package com.nakib.singlethread
 
 import android.app.Activity
 import android.app.AppOpsManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -225,13 +226,15 @@ class MainActivity : Activity() {
         setup.addView(batteryRow)
         setup.addView(divider())
         setup.addView(checklistRow(
-            t("Always-on VPN + Auto-start", "Always-on VPN + Auto-start"),
-            t("Settings → Network → VPN → Single Thread → Always-on চালু করো। " +
-                "\"Block connections without VPN\" চালু কোরো না। Realme-তে " +
-                "Settings → Apps → Auto-start-এ Single Thread চালু রাখো।",
-                "Settings → Network → VPN → Single Thread → turn on Always-on. " +
-                "Do not enable \"Block connections without VPN\". On Realme, " +
-                "also allow Single Thread in Settings → Apps → Auto-start.")
+            t("Always-on VPN চালু করো", "Turn on Always-on VPN"),
+            t("সবচেয়ে শক্ত সুরক্ষা: Settings → Network → VPN → Single Thread → " +
+                "Always-on চালু করো। তাহলে app clear করলেও, ফোন restart হলেও " +
+                "system নিজে guard চালু রাখবে। \"Block connections without VPN\" " +
+                "চালু কোরো না।",
+                "Strongest protection: Settings → Network → VPN → Single Thread → " +
+                "turn on Always-on. Then even clearing the app or restarting " +
+                "the phone cannot stop the guard — the system keeps it running. " +
+                "Do not enable \"Block connections without VPN\".")
         ) {
             runCatching {
                 startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
@@ -241,6 +244,14 @@ class MainActivity : Activity() {
                     Uri.parse("package:$packageName")))
             }
         })
+        setup.addView(divider())
+        setup.addView(checklistRow(
+            t("Auto-start অনুমতি (Realme)", "Auto-start permission (Realme)"),
+            t("Realme/ColorOS যাতে পেছনে guard মেরে না ফেলে, Auto-start তালিকায় " +
+                "Single Thread চালু রাখো। Tap করলেই সেই পেজ খুলবে।",
+                "Allow Single Thread in the Auto-start list so Realme/ColorOS " +
+                "does not kill the guard in the background. Tap to open that page.")
+        ) { openAutoStartSettings() })
         root.addView(setup)
 
         // Whitelist card.
@@ -293,7 +304,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.1"
+            text = "Single Thread · 1.1.2"
             textSize = 12f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -483,6 +494,32 @@ class MainActivity : Activity() {
             runCatching {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
+        }
+    }
+
+
+    /** Realme/ColorOS auto-start manager, with fallbacks. */
+    private fun openAutoStartSettings() {
+        val candidates = listOf(
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oplus.safecenter" to
+                "com.oplus.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.permission.PermissionManagerActivity"
+        )
+        for ((pkg, cls) in candidates) {
+            val ok = runCatching {
+                startActivity(Intent().setComponent(ComponentName(pkg, cls)))
+            }.isSuccess
+            if (ok) return
+        }
+        runCatching {
+            startActivity(Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName")))
         }
     }
 

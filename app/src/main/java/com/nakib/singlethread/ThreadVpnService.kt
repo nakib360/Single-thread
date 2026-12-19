@@ -81,6 +81,8 @@ class ThreadVpnService : VpnService() {
     private var lastNotifText: String? = null
     private val labelCache = HashMap<String, String>()
     @Volatile private var intentionalStop = false
+    @Volatile private var tunDead = false
+    private var watchdogAt = 0L
 
     // DNS forwarding + reply rate limiting.
     private val dnsExecutor = ThreadPoolExecutor(
@@ -125,8 +127,18 @@ class ThreadVpnService : VpnService() {
             stopGuard()
             return START_NOT_STICKY
         }
+        if ((intent?.action == ACTION_RESTART ||
+                intent?.action == ACTION_WATCHDOG) &&
+            !Prefs.enabled(this)
+        ) {
+            // Stale alarm after the user turned the guard off.
+            cancelAlarms()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         intentionalStop = false
         Prefs.setEnabled(this, true)
+        scheduleWatchdog()
         startForegroundCompat(notification())
         if (!running) {
             running = true
@@ -144,6 +156,7 @@ class ThreadVpnService : VpnService() {
     override fun onRevoke() {
         // User turned the VPN off in system settings / another VPN took over.
         Prefs.setEnabled(this, false)
+        cancelAlarms()
         stopGuard()
         super.onRevoke()
     }
@@ -159,19 +172,79 @@ class ThreadVpnService : VpnService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    /**
+     * Resurrection alarms. Root cause of "clearing the app kills the
+     * guard": the old restart used an INEXACT alarm, and Android 12+
+     * only lets an EXACT alarm start a foreground service from the
+     * background — so after ColorOS killed the process on recents
+     * clear, the restart silently threw
+     * ForegroundServiceStartNotAllowedException and never came back.
+     * Now: staggered exact alarms (2 s / 15 s / 60 s), each firing a
+     * foreground-service PendingIntent, which is an exempt FGS start.
+     */
     private fun scheduleRestart() {
+        val delays = longArrayOf(2_000L, 15_000L, 60_000L)
+        for (i in delays.indices) {
+            scheduleExact(RESTART_REQ + i, ACTION_RESTART, delays[i])
+        }
+    }
+
+    /**
+     * Watchdog: while the guard runs, keep an exact alarm ~5 min in
+     * the future. AlarmManager lives in system_server, so it survives
+     * the process being killed (even when onDestroy/onTaskRemoved
+     * never run, e.g. OEM force-kill on "clear all"). When it fires
+     * and the guard is still enabled, the service comes back; if it
+     * was already running, onStartCommand just re-arms the watchdog.
+     */
+    private fun scheduleWatchdog() {
+        val now = System.currentTimeMillis()
+        if (now - watchdogAt < 60_000L) return
+        watchdogAt = now
+        scheduleExact(WATCHDOG_REQ, ACTION_WATCHDOG, WATCHDOG_MS)
+    }
+
+    private fun scheduleExact(req: Int, action: String, delayMs: Long) {
         runCatching {
             val am = getSystemService(AlarmManager::class.java) ?: return
             val pending = PendingIntent.getForegroundService(
-                this, RESTART_REQ,
-                Intent(this, ThreadVpnService::class.java),
+                this, req,
+                Intent(this, ThreadVpnService::class.java).setAction(action),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            am.set(
-                AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + RESTART_DELAY_MS,
-                pending
+            val at = System.currentTimeMillis() + delayMs
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+            }
+        }
+    }
+
+    private fun cancelAlarms() {
+        runCatching {
+            val am = getSystemService(AlarmManager::class.java) ?: return
+            // PendingIntent identity includes the action, so cancel
+            // each request code with its own action.
+            val alarms = arrayOf(
+                RESTART_REQ to ACTION_RESTART,
+                RESTART_REQ + 1 to ACTION_RESTART,
+                RESTART_REQ + 2 to ACTION_RESTART,
+                WATCHDOG_REQ to ACTION_WATCHDOG
             )
+            for ((req, action) in alarms) {
+                val pending = PendingIntent.getForegroundService(
+                    this, req,
+                    Intent(this, ThreadVpnService::class.java)
+                        .setAction(action),
+                    PendingIntent.FLAG_IMMUTABLE or
+                        PendingIntent.FLAG_NO_CREATE
+                )
+                if (pending != null) {
+                    am.cancel(pending)
+                    pending.cancel()
+                }
+            }
         }
     }
 
@@ -189,6 +262,7 @@ class ThreadVpnService : VpnService() {
 
     private fun stopGuard() {
         intentionalStop = true
+        cancelAlarms()
         running = false
         handler.removeCallbacks(poll)
         runCatching {
@@ -201,6 +275,7 @@ class ThreadVpnService : VpnService() {
     }
 
     private fun tick() {
+        scheduleWatchdog()
         val now = System.currentTimeMillis()
         usageAccessOk = hasUsageAccess()
         if (!usageAccessOk) {
@@ -219,11 +294,12 @@ class ThreadVpnService : VpnService() {
         }
         updateForeground(now)
         val blocked = RustCore.blocked(foreground, Prefs.whitelist(this), candidatesJoined())
-        if (blocked != blockedNow) {
+        if (blocked != blockedNow || (tunDead && blocked.isNotEmpty())) {
             // Only remember the set when the TUN actually took it, so a
             // failed establish() (consent momentarily unavailable) is
             // retried next poll instead of silently never blocking.
             if (rebuild(blocked)) {
+                tunDead = false
                 blockedNow = blocked
                 establishFailed = false
             } else {
@@ -465,6 +541,11 @@ class ThreadVpnService : VpnService() {
                 }
             } catch (e: Exception) {
                 // fd closed during rebuild/stop: normal.
+            } finally {
+                // If this drain died while it was still the live TUN
+                // (tunnel torn down under us), flag it so the next
+                // poll re-establishes instead of silently not guarding.
+                if (running && tun === fd) tunDead = true
             }
         }
     }
@@ -751,6 +832,8 @@ class ThreadVpnService : VpnService() {
 
     companion object {
         const val ACTION_STOP = "com.nakib.singlethread.STOP"
+        const val ACTION_RESTART = "com.nakib.singlethread.RESTART"
+        const val ACTION_WATCHDOG = "com.nakib.singlethread.WATCHDOG"
         private const val CHANNEL = "guard"
         private const val NOTIF_ID = 1
         private const val POLL_MS = 1000L
@@ -762,7 +845,8 @@ class ThreadVpnService : VpnService() {
         private const val MAX_TCP_DNS = 32
         private const val MAX_REPLIES_PER_SEC = 200
         private const val RESTART_REQ = 42
-        private const val RESTART_DELAY_MS = 2_000L
+        private const val WATCHDOG_REQ = 45
+        private const val WATCHDOG_MS = 5 * 60_000L
 
         // System connectivity stack: never routed into the blackhole,
         // or network validation and Private DNS checks break. (The

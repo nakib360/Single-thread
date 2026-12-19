@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nakib.singlethread"
-    android:versionCode="111" android:versionName="1.1.1">
+    android:versionCode="112" android:versionName="1.1.2">
 
     <!-- Foreground service so the guard survives in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -24,6 +24,10 @@
     <!-- Lets the setup screen ask the user to exempt the guard from
          battery optimization so the OEM does not kill it. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Exact alarms are the only alarm type Android 12+ lets start a
+         foreground service from the background; the restart/watchdog
+         alarms that resurrect the guard after an OEM kill need them. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <queries>
         <intent>
@@ -73,6 +77,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>
