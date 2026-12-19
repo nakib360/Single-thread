@@ -1175,6 +1175,21 @@ class ThreadVpnService : VpnService() {
             "com.google.android.permissioncontroller"
         )
 
+        /**
+         * Drop any notification posted by a previous app version.
+         * After an update the old ongoing notification can outlive
+         * the old process on some OEM builds (its text then never
+         * refreshes), so BootReceiver cancels it on
+         * MY_PACKAGE_REPLACED and the restarted guard posts a fresh
+         * one from current code.
+         */
+        fun cancelStaleNotification(ctx: Context) {
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)
+                    ?.cancel(NOTIF_ID)
+            }
+        }
+
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, ThreadVpnService::class.java))
         }

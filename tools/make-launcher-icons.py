@@ -64,14 +64,23 @@ def render(size, round_icon=False):
            quad((54, 76.5), (38, 67.5), (38, 53.1)))
     d.polygon([(x * u, y * u) for x, y in pts], fill=teal)
     img = img.resize((size, size), Image.LANCZOS)
-    return img.quantize(colors=64, method=Image.FASTOCTREE)
+    return img  # truecolor RGBA: palette PNGs confuse some OEM icon loaders
 
 
 for name, size in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
                    ("xxhdpi", 144), ("xxxhdpi", 192)]:
     folder = os.path.join(RES, "mipmap-" + name)
     os.makedirs(folder, exist_ok=True)
-    render(size).save(os.path.join(folder, "ic_launcher.png"), optimize=True)
-    render(size, True).save(os.path.join(folder, "ic_launcher_round.png"),
+    # Legacy ic_launcher stays palette-quantized (unused by the
+    # manifest now; keeps APK size down).
+    render(size).quantize(colors=64, method=Image.FASTOCTREE).save(
+        os.path.join(folder, "ic_launcher.png"), optimize=True)
+    render(size, True).quantize(colors=64, method=Image.FASTOCTREE).save(
+        os.path.join(folder, "ic_launcher_round.png"), optimize=True)
+    # ic_app is what the manifest references: PNG-only at every
+    # density, no anydpi adaptive variant, so Settings lists that
+    # cannot render vector/adaptive icons still get a bitmap.
+    render(size).save(os.path.join(folder, "ic_app.png"), optimize=True)
+    render(size, True).save(os.path.join(folder, "ic_app_round.png"),
                             optimize=True)
 print("legacy PNG mipmaps generated")
