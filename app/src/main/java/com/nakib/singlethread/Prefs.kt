@@ -11,6 +11,36 @@ object Prefs {
     fun setEnabled(ctx: Context, v: Boolean) =
         prefs(ctx).edit().putBoolean("enabled", v).apply()
 
+    /**
+     * Liveness heartbeat written by the guard service every few
+     * seconds while it actually runs. The UI must never trust the
+     * [enabled] flag alone: ColorOS can kill the process on recents
+     * clear while the flag stays true, and showing "Guard is ON"
+     * then is a lie. A fresh heartbeat (or the in-process alive flag)
+     * is the only proof the guard is really running. commit() so the
+     * value survives an abrupt process kill.
+     */
+    fun heartbeat(ctx: Context): Long = prefs(ctx).getLong("heartbeat", 0L)
+    fun setHeartbeat(ctx: Context, v: Long) =
+        prefs(ctx).edit().putLong("heartbeat", v).commit()
+
+    /** Last known Always-on VPN state, reported by the service itself. */
+    fun alwaysOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("always_on", false)
+    fun setAlwaysOn(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("always_on", v).apply()
+
+    /**
+     * Auto-start state cannot be read through any Android API
+     * (ColorOS keeps it private). Instead of showing a false
+     * warning forever, remember when the user has opened the
+     * Auto-start page from here and confirmed it.
+     */
+    fun autoStartConfirmed(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("autostart_confirmed", false)
+    fun setAutoStartConfirmed(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("autostart_confirmed", v).apply()
+
     fun whitelist(ctx: Context): Set<String> =
         prefs(ctx).getStringSet("whitelist", emptySet()) ?: emptySet()
 

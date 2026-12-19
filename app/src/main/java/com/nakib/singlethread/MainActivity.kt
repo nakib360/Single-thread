@@ -1,12 +1,14 @@
 package com.nakib.singlethread
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -41,6 +43,17 @@ class MainActivity : Activity() {
     private lateinit var toggleBtn: Button
     private lateinit var usageRow: LinearLayout
     private lateinit var batteryRow: LinearLayout
+    private lateinit var alwaysOnRow: LinearLayout
+    private lateinit var autoStartRow: LinearLayout
+    private lateinit var exactAlarmRow: LinearLayout
+    private var lastReviveAt = 0L
+    private val statusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val statusLoop = object : Runnable {
+        override fun run() {
+            if (::statusTitle.isInitialized) refreshStatus()
+            statusHandler.postDelayed(this, 2_000L)
+        }
+    }
     private lateinit var whitelistList: LinearLayout
     private var allApps: List<Pair<String, String>> = emptyList()
     private var searchQuery = ""
@@ -65,7 +78,36 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Opening the app is itself a revive path: if the guard was
+        // killed in background, restart it right away (foreground
+        // start is always allowed) instead of showing a false ON.
+        maybeRevive()
         if (::statusTitle.isInitialized) refreshStatus()
+        statusHandler.removeCallbacks(statusLoop)
+        statusHandler.postDelayed(statusLoop, 2_000L)
+    }
+
+    override fun onPause() {
+        statusHandler.removeCallbacks(statusLoop)
+        super.onPause()
+    }
+
+    /** True only if the guard service is provably running now. */
+    private fun guardAlive(): Boolean {
+        if (ThreadVpnService.alive) return true
+        val hb = Prefs.heartbeat(this)
+        return hb > 0L && System.currentTimeMillis() - hb < 12_000L
+    }
+
+    private fun maybeRevive() {
+        if (!Prefs.enabled(this) || guardAlive()) return
+        val now = System.currentTimeMillis()
+        if (now - lastReviveAt < 8_000L) return
+        lastReviveAt = now
+        if (VpnService.prepare(this) == null) {
+            runCatching { ThreadVpnService.start(this) }
+        }
+        GuardJobService.schedulePeriodic(this)
     }
 
     // ------------------------------------------------------------ building
@@ -225,7 +267,7 @@ class MainActivity : Activity() {
         ) { requestBatteryExemption() }
         setup.addView(batteryRow)
         setup.addView(divider())
-        setup.addView(checklistRow(
+        alwaysOnRow = checklistRow(
             t("Always-on VPN চালু করো", "Turn on Always-on VPN"),
             t("সবচেয়ে শক্ত সুরক্ষা: Settings → Network → VPN → Single Thread → " +
                 "Always-on চালু করো। তাহলে app clear করলেও, ফোন restart হলেও " +
@@ -243,15 +285,39 @@ class MainActivity : Activity() {
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:$packageName")))
             }
-        })
+        }
+        setup.addView(alwaysOnRow)
         setup.addView(divider())
-        setup.addView(checklistRow(
+        exactAlarmRow = checklistRow(
+            t("Exact alarm অনুমতি", "Exact alarm permission"),
+            t("Guard মারা গেলে নিজে ফিরে আসতে লাগবে। Tap করে Allow দাও।",
+                "Lets the guard resurrect itself after a kill. Tap and allow.")
+        ) {
+            runCatching {
+                startActivity(Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:$packageName")))
+            }.onFailure {
+                runCatching {
+                    startActivity(Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")))
+                }
+            }
+        }
+        setup.addView(exactAlarmRow)
+        setup.addView(divider())
+        autoStartRow = checklistRow(
             t("Auto-start অনুমতি (Realme)", "Auto-start permission (Realme)"),
             t("Realme/ColorOS যাতে পেছনে guard মেরে না ফেলে, Auto-start তালিকায় " +
                 "Single Thread চালু রাখো। Tap করলেই সেই পেজ খুলবে।",
                 "Allow Single Thread in the Auto-start list so Realme/ColorOS " +
                 "does not kill the guard in the background. Tap to open that page.")
-        ) { openAutoStartSettings() })
+        ) {
+            Prefs.setAutoStartConfirmed(this, true)
+            openAutoStartSettings()
+        }
+        setup.addView(autoStartRow)
         root.addView(setup)
 
         // Whitelist card.
@@ -304,7 +370,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.2"
+            text = "Single Thread · 1.1.3"
             textSize = 12f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -444,7 +510,21 @@ class MainActivity : Activity() {
     private fun refreshStatus() {
         val on = Prefs.enabled(this)
         val usage = hasUsageAccess()
+        val alive = guardAlive()
+        if (on && !alive) maybeRevive()
         when {
+            on && !alive -> {
+                // Enabled on paper but the service is dead (OEM kill
+                // on recents clear). Say so, and revive above.
+                statusTitle.text = t("Guard বন্ধ হয়ে গেছে", "Guard was stopped")
+                statusSub.text = t(
+                    "ফোন পেছনে guard মেরে ফেলেছে। আবার চালু করার চেষ্টা হচ্ছে — " +
+                        "স্থায়ী সমাধান: নিচে Always-on VPN আর Auto-start চালু করো।",
+                    "The phone killed the guard in the background. Restarting " +
+                        "now — for a permanent fix, turn on Always-on VPN " +
+                        "and Auto-start below.")
+                setDot(warn)
+            }
             on && !usage -> {
                 statusTitle.text = t("Guard থেমে আছে", "Guard paused")
                 statusSub.text = t(
@@ -467,9 +547,48 @@ class MainActivity : Activity() {
                 setDot(muted)
             }
         }
-        toggleBtn.text = if (on) t("বন্ধ করো", "Turn OFF") else t("চালু করো", "Turn ON")
+        toggleBtn.text = when {
+            on && !alive -> t("আবার চালু করো", "Restart guard")
+            on -> t("বন্ধ করো", "Turn OFF")
+            else -> t("চালু করো", "Turn ON")
+        }
         if (::usageRow.isInitialized) setRowState(usageRow, usage)
         if (::batteryRow.isInitialized) setRowState(batteryRow, batteryExempt())
+        if (::alwaysOnRow.isInitialized) {
+            setRowState(alwaysOnRow, alwaysOnVpnOn())
+        }
+        if (::autoStartRow.isInitialized) {
+            // No API can read ColorOS auto-start state; never show a
+            // false warning once the user confirmed it here.
+            setRowState(autoStartRow, Prefs.autoStartConfirmed(this))
+        }
+        if (::exactAlarmRow.isInitialized) {
+            setRowState(exactAlarmRow, exactAlarmsOk())
+        }
+    }
+
+    /**
+     * Real Always-on state from the system, not a saved guess:
+     * ConnectivityManager.getAlwaysOnVpnPackage() (API 29+) returns
+     * the package the user set as Always-on VPN, or null.
+     */
+    private fun alwaysOnVpnOn(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        // getAlwaysOnVpnPackage() is a hidden system API, so it is
+        // read reflectively; if that ever fails we fall back to the
+        // state the service itself reported via VpnService.isAlwaysOn().
+        val pkg = runCatching {
+            cm?.javaClass?.getMethod("getAlwaysOnVpnPackage")
+                ?.invoke(cm) as? String
+        }.getOrNull()
+        if (pkg != null) return pkg == packageName
+        return Prefs.alwaysOn(this)
+    }
+
+    private fun exactAlarmsOk(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+        val am = getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
     }
 
     private fun setDot(color: Int) {
@@ -508,7 +627,13 @@ class MainActivity : Activity() {
             "com.oplus.safecenter" to
                 "com.oplus.safecenter.permission.startup.StartupAppListActivity",
             "com.coloros.safecenter" to
-                "com.coloros.safecenter.permission.PermissionManagerActivity"
+                "com.coloros.safecenter.permission.PermissionManagerActivity",
+            "com.oplus.safecenter" to
+                "com.oplus.safecenter.startupapp.StartupAppListActivity",
+            "com.oplus.safecenter" to
+                "com.oplus.safecenter.permission.PermissionManagerActivity",
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.permission.startupapp.StartupAppListActivity"
         )
         for ((pkg, cls) in candidates) {
             val ok = runCatching {
@@ -524,6 +649,19 @@ class MainActivity : Activity() {
     }
 
     private fun onToggle() {
+        if (Prefs.enabled(this) && !guardAlive()) {
+            // Dead guard: the button restarts it, it does not turn
+            // the (already dead) guard "off".
+            lastReviveAt = 0L
+            maybeRevive()
+            if (!guardAlive() && VpnService.prepare(this) != null) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(VpnService.prepare(this), REQ_VPN)
+            }
+            toggleBtn.postDelayed({ refreshStatus() }, 600)
+            refreshStatus()
+            return
+        }
         if (Prefs.enabled(this)) {
             Prefs.setEnabled(this, false)
             ThreadVpnService.stop(this)

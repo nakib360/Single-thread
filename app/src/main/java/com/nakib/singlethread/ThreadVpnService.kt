@@ -83,6 +83,7 @@ class ThreadVpnService : VpnService() {
     @Volatile private var intentionalStop = false
     @Volatile private var tunDead = false
     private var watchdogAt = 0L
+    private var lastHeartbeatAt = 0L
 
     // DNS forwarding + reply rate limiting.
     private val dnsExecutor = ThreadPoolExecutor(
@@ -138,7 +139,11 @@ class ThreadVpnService : VpnService() {
         }
         intentionalStop = false
         Prefs.setEnabled(this, true)
+        alive = true
+        Prefs.setHeartbeat(this, System.currentTimeMillis())
+        runCatching { Prefs.setAlwaysOn(this, isAlwaysOn) }
         scheduleWatchdog()
+        GuardJobService.schedulePeriodic(this)
         startForegroundCompat(notification())
         if (!running) {
             running = true
@@ -156,7 +161,10 @@ class ThreadVpnService : VpnService() {
     override fun onRevoke() {
         // User turned the VPN off in system settings / another VPN took over.
         Prefs.setEnabled(this, false)
+        alive = false
+        Prefs.setHeartbeat(this, 0L)
         cancelAlarms()
+        GuardJobService.cancelAll(this)
         stopGuard()
         super.onRevoke()
     }
@@ -167,6 +175,7 @@ class ThreadVpnService : VpnService() {
         // OEM kills it anyway, schedule a restart while still enabled.
         if (Prefs.enabled(this) && !intentionalStop) {
             scheduleRestart()
+            GuardJobService.scheduleExpedited(this)
             runCatching { start(this) }
         }
         super.onTaskRemoved(rootIntent)
@@ -207,9 +216,15 @@ class ThreadVpnService : VpnService() {
     private fun scheduleExact(req: Int, action: String, delayMs: Long) {
         runCatching {
             val am = getSystemService(AlarmManager::class.java) ?: return
-            val pending = PendingIntent.getForegroundService(
+            // Fire a broadcast, not a bare FGS PendingIntent:
+            // receiving an exact alarm is an exempt FGS start, and
+            // BootReceiver then starts the service. ColorOS treated
+            // the direct FGS PendingIntent as a blocked background
+            // start after recents clear.
+            val pending = PendingIntent.getBroadcast(
                 this, req,
-                Intent(this, ThreadVpnService::class.java).setAction(action),
+                Intent(this, BootReceiver::class.java)
+                    .setAction(BootReceiver.ACTION_RESURRECT),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             val at = System.currentTimeMillis() + delayMs
@@ -232,11 +247,11 @@ class ThreadVpnService : VpnService() {
                 RESTART_REQ + 2 to ACTION_RESTART,
                 WATCHDOG_REQ to ACTION_WATCHDOG
             )
-            for ((req, action) in alarms) {
-                val pending = PendingIntent.getForegroundService(
+            for ((req, _) in alarms) {
+                val pending = PendingIntent.getBroadcast(
                     this, req,
-                    Intent(this, ThreadVpnService::class.java)
-                        .setAction(action),
+                    Intent(this, BootReceiver::class.java)
+                        .setAction(BootReceiver.ACTION_RESURRECT),
                     PendingIntent.FLAG_IMMUTABLE or
                         PendingIntent.FLAG_NO_CREATE
                 )
@@ -249,6 +264,7 @@ class ThreadVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        alive = false
         running = false
         handler.removeCallbacks(poll)
         runCatching {
@@ -256,13 +272,19 @@ class ThreadVpnService : VpnService() {
                 ?.unregisterNetworkCallback(networkCallback)
         }
         closeTun()
-        if (Prefs.enabled(this) && !intentionalStop) scheduleRestart()
+        if (Prefs.enabled(this) && !intentionalStop) {
+            scheduleRestart()
+            GuardJobService.scheduleExpedited(this)
+        }
         super.onDestroy()
     }
 
     private fun stopGuard() {
         intentionalStop = true
+        alive = false
+        Prefs.setHeartbeat(this, 0L)
         cancelAlarms()
+        GuardJobService.cancelAll(this)
         running = false
         handler.removeCallbacks(poll)
         runCatching {
@@ -276,6 +298,11 @@ class ThreadVpnService : VpnService() {
 
     private fun tick() {
         scheduleWatchdog()
+        val tickNow = System.currentTimeMillis()
+        if (tickNow - lastHeartbeatAt >= HEARTBEAT_MS) {
+            lastHeartbeatAt = tickNow
+            Prefs.setHeartbeat(this, tickNow)
+        }
         val now = System.currentTimeMillis()
         usageAccessOk = hasUsageAccess()
         if (!usageAccessOk) {
@@ -847,6 +874,19 @@ class ThreadVpnService : VpnService() {
         private const val RESTART_REQ = 42
         private const val WATCHDOG_REQ = 45
         private const val WATCHDOG_MS = 5 * 60_000L
+        private const val HEARTBEAT_MS = 5_000L
+
+        /**
+         * True only while this process's guard service is actually
+         * running. The UI combines this with the persisted heartbeat
+         * so it can never show a false "Guard is ON" after an OEM
+         * kill. Same process as MainActivity by design: a separate
+         * :vpn process would cost extra RAM on a 2 GB phone, make
+         * SharedPreferences stale across processes, and ColorOS
+         * kills the whole package on recents clear anyway.
+         */
+        @Volatile var alive = false
+            private set
 
         // System connectivity stack: never routed into the blackhole,
         // or network validation and Private DNS checks break. (The
