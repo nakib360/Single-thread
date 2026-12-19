@@ -167,5 +167,99 @@ fun main() {
         check(PacketEngine.parse(badUdp, badUdp.size) == null, "bad UDP length rejected")
     }
 
+    // TUN rebuild while a TCP DNS response is pending (1.1.7
+    // regression): the connection was opened on session 1, the TUN
+    // is rebuilt (foreground switch), and the upstream response
+    // arrives BEFORE any further client packet. The reply must go
+    // to the new session, not be discarded as stale.
+    run {
+        val router = PacketEngine.TunRouter()
+        val session1 = ArrayList<ByteArray>()
+        val session2 = ArrayList<ByteArray>()
+        router.install { session1.add(it) }
+        // SYN-ACK on the original session.
+        val syn = PacketEngine.parse(
+            ip4(6, app, dns, tcp(40002, 53, 7000, 0, PacketEngine.FLAG_SYN, ByteArray(0))), 40)!!
+        val synAck = PacketEngine.tcpSegment(syn, 9001, 7001,
+            PacketEngine.FLAG_SYN or PacketEngine.FLAG_ACK, ByteArray(0))
+        check(router.write(synAck), "SYN-ACK written on session 1")
+        val synAckP = PacketEngine.parse(synAck, synAck.size)!!
+        check(synAckP.isSyn && synAckP.isAck, "handshake SYN-ACK flags")
+        check(synAckP.tcpSeq == 9001L && synAckP.tcpAck == 7001L, "handshake seq/ack")
+        // TUN rebuild; upstream response arrives with no client
+        // packet in between to refresh any captured reference.
+        router.install { session2.add(it) }
+        val response = PacketEngine.tcpSegment(syn, 9002, 7001,
+            PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK, byteArrayOf(1, 2, 3))
+        check(router.write(response), "pending response written after rebuild")
+        check(session1.size == 1, "nothing written to retired session")
+        check(session2.size == 1 && session2[0].contentEquals(response),
+            "response delivered to current session")
+        // FIN after another rebuild still lands on the live session.
+        val session3 = ArrayList<ByteArray>()
+        router.install { session3.add(it) }
+        val fin = PacketEngine.tcpSegment(syn, 9005, 7001,
+            PacketEngine.FLAG_FIN or PacketEngine.FLAG_ACK, ByteArray(0))
+        check(router.write(fin), "FIN written after second rebuild")
+        val finP = PacketEngine.parse(session3[0], session3[0].size)!!
+        check(finP.isFin && finP.isAck, "FIN flags intact")
+        // Guard off: no session, writes dropped, nothing delivered.
+        router.retireCurrent()
+        check(!router.write(response), "write after retire returns false")
+        check(session3.size == 1, "nothing delivered after retire")
+    }
+
+    // Writer blocked on the old session while a rebuild happens:
+    // it must retry onto the new session, not write into the
+    // retired one and not lose the packet.
+    run {
+        val router = PacketEngine.TunRouter()
+        val session1 = java.util.Collections.synchronizedList(ArrayList<ByteArray>())
+        val session2 = java.util.Collections.synchronizedList(ArrayList<ByteArray>())
+        val sinkEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseSink = java.util.concurrent.CountDownLatch(1)
+        router.install {
+            sinkEntered.countDown()
+            releaseSink.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            session1.add(it)
+        }
+        val first = Thread { router.write(byteArrayOf(1)) }
+        first.start()
+        sinkEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        val second = Thread { router.write(byteArrayOf(2)) }
+        second.start()
+        Thread.sleep(200) // second writer queues on session 1
+        val installer = Thread { router.install { session2.add(it) } }
+        installer.start()
+        Thread.sleep(200)
+        releaseSink.countDown()
+        first.join(5000); second.join(5000); installer.join(5000)
+        check(session1.size == 1, "only in-flight packet on retired session")
+        check(session2.size == 1 && session2[0][0].toInt() == 2,
+            "queued writer retried onto new session")
+    }
+
+    // Concurrent rebuilds + reader-thread writes: every write the
+    // router accepts is delivered exactly once (no duplicates).
+    run {
+        val router = PacketEngine.TunRouter()
+        val delivered = java.util.concurrent.atomic.AtomicInteger(0)
+        val accepted = java.util.concurrent.atomic.AtomicInteger(0)
+        router.install { delivered.incrementAndGet() }
+        val writers = (1..4).map {
+            Thread {
+                repeat(500) {
+                    if (router.write(byteArrayOf(1))) accepted.incrementAndGet()
+                }
+            }
+        }
+        writers.forEach { it.start() }
+        repeat(50) { router.install { delivered.incrementAndGet() } }
+        writers.forEach { it.join() }
+        check(delivered.get() == accepted.get(),
+            "concurrent writes delivered exactly once (${delivered.get()}/${accepted.get()})")
+        check(accepted.get() > 1500, "most concurrent writes accepted")
+    }
+
     println("ALL PACKET ENGINE TESTS PASSED")
 }

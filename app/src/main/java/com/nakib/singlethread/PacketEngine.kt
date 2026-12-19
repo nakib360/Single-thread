@@ -123,6 +123,71 @@ object PacketEngine {
         }
     }
 
+    /**
+     * Routes reply packets to the CURRENT TUN session.
+     *
+     * Bug this fixes (1.1.7): each TcpDnsConn captured the TUN
+     * output/fd at SYN time and only refreshed it when another
+     * client packet arrived. After a TUN rebuild (foreground
+     * switch), an upstream TCP DNS response arriving before any
+     * further client packet was written to the stale fd and
+     * discarded by the identity check — the connection hung until
+     * timeout even though both ends were healthy.
+     *
+     * Now writers hold no TUN reference at all: they call [write],
+     * which resolves the live session at write time. Installing a
+     * new session retires the old one under its lock, so a writer
+     * either completes on the old session before retirement (the
+     * packet was valid when sent) or retries on the new session —
+     * never writes into a retired/closed session, and never needs
+     * a client packet to learn about the rebuild. Existing TCP
+     * connections therefore survive rebuilds.
+     */
+    class TunRouter {
+        class Session internal constructor(val sink: (ByteArray) -> Unit) {
+            @Volatile var retired = false
+                internal set
+        }
+
+        @Volatile private var current: Session? = null
+
+        /** Make [sink] the live session; retire the previous one. */
+        fun install(sink: (ByteArray) -> Unit): Session {
+            val session = Session(sink)
+            val old = current
+            current = session
+            if (old != null) synchronized(old) { old.retired = true }
+            return session
+        }
+
+        /** No live session (guard off): later writes are dropped. */
+        fun retireCurrent() {
+            val old = current
+            current = null
+            if (old != null) synchronized(old) { old.retired = true }
+        }
+
+        /**
+         * Write to whichever session is live now. Returns false
+         * only when there is no live session (or rebuilds raced
+         * repeatedly); the packet is never delivered twice and
+         * never to a retired session.
+         */
+        fun write(packet: ByteArray): Boolean {
+            repeat(3) {
+                val session = current ?: return false
+                synchronized(session) {
+                    if (!session.retired && current === session) {
+                        session.sink(packet)
+                        return true
+                    }
+                }
+                // Session swapped while we waited: retry on the new one.
+            }
+            return false
+        }
+    }
+
     const val FLAG_FIN = 0x01
     const val FLAG_SYN = 0x02
     const val FLAG_RST = 0x04

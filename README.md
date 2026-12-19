@@ -93,5 +93,9 @@ Tests:
 - Rust: `cd rust-core && cargo test --release`
 - Packet engine (host JVM):
   `kotlinc app/src/main/java/com/nakib/singlethread/PacketEngine.kt tools/RustCoreStub.kt tools/PacketEngineTest.kt -include-runtime -d /tmp/pet.jar && java -jar /tmp/pet.jar`
-- CI (`.github/workflows/ci.yml`) runs both test suites and
-  validates the build scripts on every push.
+- A GitHub Actions workflow (`.github/workflows/ci.yml`) is
+  prepared in this repo to run both test suites and validate the
+  build scripts, but it is NOT yet active on GitHub: the workflow
+  file still needs to be uploaded there (the automation that
+  pushes code here lacks workflows permission), so no CI runs on
+  push yet. Until then, run the two test commands above locally.

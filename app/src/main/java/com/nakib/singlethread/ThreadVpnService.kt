@@ -61,6 +61,10 @@ class ThreadVpnService : VpnService() {
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var tun: ParcelFileDescriptor? = null
+    // Reply packets always go to the CURRENT TUN session through
+    // this router; no connection captures a TUN output/fd (that
+    // went stale across rebuilds and dropped upstream replies).
+    private val tunRouter = PacketEngine.TunRouter()
     @Volatile private var running = false
 
     private var candidates: List<String> = emptyList()
@@ -621,6 +625,14 @@ class ThreadVpnService : VpnService() {
         } ?: return false // consent unavailable; retry next poll
         val old = tun
         tun = newTun
+        // Install the new session BEFORE closing the old fd:
+        // installing retires the old session, so async writers
+        // (TCP DNS reader threads) immediately route replies to
+        // the new TUN instead of the stale one, without waiting
+        // for another client packet. Existing TCP DNS connections
+        // survive the rebuild.
+        val newOutput = FileOutputStream(newTun.fileDescriptor)
+        tunRouter.install { packet -> runCatching { newOutput.write(packet) } }
         startDrain(newTun)
         old?.let { runCatching { it.close() } }
         return true
@@ -631,7 +643,6 @@ class ThreadVpnService : VpnService() {
     private fun startDrain(fd: ParcelFileDescriptor) {
         thread(isDaemon = true, name = "st-drain") {
             val input = FileInputStream(fd.fileDescriptor)
-            val output = FileOutputStream(fd.fileDescriptor)
             val buf = ByteArray(32767)
             try {
                 while (running && tun === fd) {
@@ -644,11 +655,11 @@ class ThreadVpnService : VpnService() {
                     when (p.kind) {
                         PacketEngine.Kind.DNS_UDP ->
                             runCatching {
-                                dnsExecutor.execute { forwardUdpDns(p, output, fd) }
+                                dnsExecutor.execute { forwardUdpDns(p) }
                             } // saturated: drop query, client retries
-                        PacketEngine.Kind.DNS_TCP -> handleTcpDns(p, output, fd)
+                        PacketEngine.Kind.DNS_TCP -> handleTcpDns(p)
                         PacketEngine.Kind.TCP_RST, PacketEngine.Kind.UDP_ICMP ->
-                            if (replyAllowed()) p.reply?.let { writeTun(output, fd, it) }
+                            if (replyAllowed()) p.reply?.let { writeTun(it) }
                         PacketEngine.Kind.DROP -> Unit
                     }
                 }
@@ -673,16 +684,24 @@ class ThreadVpnService : VpnService() {
         return ++replyCount <= MAX_REPLIES_PER_SEC
     }
 
-    private fun writeTun(output: FileOutputStream, fd: ParcelFileDescriptor, packet: ByteArray) {
-        if (tun !== fd) return
-        synchronized(output) {
-            runCatching { output.write(packet) }
-        }
+    /**
+     * Write a reply to the current TUN session, whichever rebuild
+     * generation that is right now. Writers never capture a TUN
+     * fd: a captured fd goes stale on rebuild and the reply would
+     * be discarded (the 1.1.6 TCP DNS lifecycle bug).
+     */
+    private fun writeTun(packet: ByteArray) {
+        tunRouter.write(packet)
     }
 
     /** Forward one UDP DNS query unchanged to the server the app chose. */
-    private fun forwardUdpDns(p: PacketEngine.Parsed, output: FileOutputStream, fd: ParcelFileDescriptor) {
-        if (!running || tun !== fd) return // stale session: do not send
+    private fun forwardUdpDns(p: PacketEngine.Parsed) {
+        if (!running) return
+        // No stale-session check on the query's TUN generation:
+        // the reply is routed to the current session by writeTun,
+        // so a rebuild mid-query no longer loses the answer. If
+        // the guard stopped meanwhile, the router has no session
+        // and the reply is dropped there.
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket()
@@ -702,7 +721,7 @@ class ThreadVpnService : VpnService() {
                 payload = payload.copyOf(MAX_UDP_DNS_REPLY)
                 payload[2] = (payload[2].toInt() or 0x02).toByte()
             }
-            writeTun(output, fd, PacketEngine.udpReply(p, payload))
+            writeTun(PacketEngine.udpReply(p, payload))
         } catch (e: Exception) {
             // Server unreachable / timeout: app retries as it would
             // on a flaky network. Never substitute another DNS server.
@@ -718,8 +737,6 @@ class ThreadVpnService : VpnService() {
 
     private class TcpDnsConn(
         @Volatile var template: PacketEngine.Parsed,
-        @Volatile var output: FileOutputStream,
-        @Volatile var fd: ParcelFileDescriptor,
         clientSeqNext: Long,
         @Volatile var serverSeqNext: Long
     ) {
@@ -749,7 +766,7 @@ class ThreadVpnService : VpnService() {
         }
     }
 
-    private fun handleTcpDns(p: PacketEngine.Parsed, output: FileOutputStream, fd: ParcelFileDescriptor) {
+    private fun handleTcpDns(p: PacketEngine.Parsed) {
         val key = tcpKey(p)
         if (p.isRst) {
             tcpDns.remove(key)?.let { closeTcpDns(it) }
@@ -765,11 +782,11 @@ class ThreadVpnService : VpnService() {
                 existing = null
             }
             if (existing != null) {
-                // SYN retransmit: refresh the TUN binding (the TUN may
-                // have been rebuilt since) and resend SYN-ACK.
-                existing.template = p; existing.output = output; existing.fd = fd
+                // SYN retransmit: resend SYN-ACK (routed to the
+                // current TUN session by writeTun).
+                existing.template = p
                 if (existing.socket != null) {
-                    writeTun(output, fd, PacketEngine.tcpSegment(
+                    writeTun(PacketEngine.tcpSegment(
                         p, existing.serverIsn,
                         existing.reorder.expected,
                         PacketEngine.FLAG_SYN or PacketEngine.FLAG_ACK, ByteArray(0)))
@@ -777,11 +794,11 @@ class ThreadVpnService : VpnService() {
                 return
             }
             if (tcpDns.size >= MAX_TCP_DNS) {
-                writeTun(output, fd, PacketEngine.tcpRst(p))
+                writeTun(PacketEngine.tcpRst(p))
                 return
             }
             val isn = java.security.SecureRandom().nextInt().toLong() and 0xFFFFFFFFL
-            val conn = TcpDnsConn(p, output, fd,
+            val conn = TcpDnsConn(p,
                 clientSeqNext = (p.tcpSeq + 1) and 0xFFFFFFFFL,
                 serverSeqNext = (isn + 1) and 0xFFFFFFFFL)
             conn.clientIsn = p.tcpSeq
@@ -792,20 +809,17 @@ class ThreadVpnService : VpnService() {
                     // Executor saturated: fail fast with RST instead of
                     // leaving a zombie conn occupying a slot forever.
                     tcpDns.remove(key, conn)
-                    writeTun(output, fd, PacketEngine.tcpRst(p))
+                    writeTun(PacketEngine.tcpRst(p))
                     closeTcpDns(conn)
                 }
             return
         }
         val conn = tcpDns[key]
         if (conn == null) {
-            if (replyAllowed()) writeTun(output, fd, PacketEngine.tcpRst(p))
+            if (replyAllowed()) writeTun(PacketEngine.tcpRst(p))
             return
         }
-        // TUN may have been rebuilt (foreground switch) since this
-        // connection opened: replies must go to the live TUN, not
-        // the stale fd captured at SYN time.
-        conn.template = p; conn.output = output; conn.fd = fd
+        conn.template = p
 
         // Client ACK of server data: advance the unacked window;
         // repeated duplicate ACKs trigger fast retransmit.
@@ -818,7 +832,7 @@ class ThreadVpnService : VpnService() {
             if (deliverable == null) {
                 // Reorder bound exceeded: reset rather than grow.
                 tcpDns.remove(key)
-                writeTun(output, fd, PacketEngine.tcpRst(p))
+                writeTun(PacketEngine.tcpRst(p))
                 closeTcpDns(conn)
                 return
             }
@@ -845,8 +859,7 @@ class ThreadVpnService : VpnService() {
                             }.isSuccess
                             if (!ok && !conn.closed) {
                                 tcpDns.remove(key, conn)
-                                writeTun(conn.output, conn.fd,
-                                    PacketEngine.tcpRst(conn.template))
+                                writeTun(PacketEngine.tcpRst(conn.template))
                                 closeTcpDns(conn)
                             }
                         } }
@@ -855,12 +868,12 @@ class ThreadVpnService : VpnService() {
                 }
                 if (overflow) {
                     tcpDns.remove(key, conn)
-                    writeTun(output, fd, PacketEngine.tcpRst(p))
+                    writeTun(PacketEngine.tcpRst(p))
                     closeTcpDns(conn)
                     return
                 }
             }
-            writeTun(output, fd, PacketEngine.tcpSegment(
+            writeTun(PacketEngine.tcpSegment(
                 p, conn.serverSeqNext, conn.reorder.expected,
                 PacketEngine.FLAG_ACK, ByteArray(0)))
         }
@@ -870,7 +883,7 @@ class ThreadVpnService : VpnService() {
             val finSeq = (p.tcpSeq + p.payload.size) and 0xFFFFFFFFL
             if (seqDiff(finSeq, conn.reorder.expected) <= 0) {
                 conn.finReceived = true
-                writeTun(output, fd, PacketEngine.tcpSegment(
+                writeTun(PacketEngine.tcpSegment(
                     p, conn.serverSeqNext,
                     (conn.reorder.expected + 1) and 0xFFFFFFFFL,
                     PacketEngine.FLAG_ACK, ByteArray(0)))
@@ -904,7 +917,7 @@ class ThreadVpnService : VpnService() {
             }
         }
         retransmit?.let { (seq, data) ->
-            writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+            writeTun(PacketEngine.tcpSegment(
                 conn.template, seq, conn.reorder.expected,
                 PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK, data))
             conn.lastSentAt = System.currentTimeMillis()
@@ -943,7 +956,7 @@ class ThreadVpnService : VpnService() {
                 // that pending bytes are flushed (was silently lost).
                 if (conn.finReceived) runCatching { socket!!.shutdownOutput() }
             }
-            writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+            writeTun(PacketEngine.tcpSegment(
                 conn.template, isn, conn.reorder.expected,
                 PacketEngine.FLAG_SYN or PacketEngine.FLAG_ACK, ByteArray(0)))
             thread(isDaemon = true, name = "st-dns-tcp") {
@@ -962,7 +975,7 @@ class ThreadVpnService : VpnService() {
                             if (now - lastActivity > TCP_DNS_TIMEOUT_MS) break
                             val oldest = synchronized(conn) { conn.unacked.firstOrNull() }
                             if (oldest != null && now - conn.lastSentAt > 1000) {
-                                writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+                                writeTun(PacketEngine.tcpSegment(
                                     conn.template, oldest.first, conn.reorder.expected,
                                     PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK,
                                     oldest.second))
@@ -985,7 +998,7 @@ class ThreadVpnService : VpnService() {
                                     conn.unacked.removeAt(0)
                                 }
                             }
-                            writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+                            writeTun(PacketEngine.tcpSegment(
                                 conn.template, seq, conn.reorder.expected,
                                 PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK, chunk))
                             conn.serverSeqNext =
@@ -998,7 +1011,7 @@ class ThreadVpnService : VpnService() {
                     // timeout / reset: close below
                 } finally {
                     if (!conn.closed) {
-                        writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+                        writeTun(PacketEngine.tcpSegment(
                             conn.template, conn.serverSeqNext, conn.reorder.expected,
                             PacketEngine.FLAG_FIN or PacketEngine.FLAG_ACK, ByteArray(0)))
                         conn.serverSeqNext =
@@ -1012,7 +1025,7 @@ class ThreadVpnService : VpnService() {
             runCatching { socket?.close() }
             tcpDns.remove(key, conn)
             if (!conn.closed) {
-                writeTun(conn.output, conn.fd, PacketEngine.tcpRst(conn.template))
+                writeTun(PacketEngine.tcpRst(conn.template))
             }
             closeTcpDns(conn)
         }
@@ -1033,6 +1046,7 @@ class ThreadVpnService : VpnService() {
     private fun closeTun() {
         val old = tun
         tun = null
+        tunRouter.retireCurrent()
         for (conn in tcpDns.values) closeTcpDns(conn)
         tcpDns.clear()
         old?.let { runCatching { it.close() } }
