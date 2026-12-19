@@ -18,6 +18,8 @@
     <path android:strokeColor="#8A94A0" android:strokeWidth="4"
         android:strokeLineCap="round" android:fillColor="#00000000"
         android:pathData="M16,76 C30,76 36,68 42,62"/>
+    <!-- shield height shortened to match the approved notification-icon
+         proportions (preview round 2); width unchanged -->
     <path android:fillColor="#14C8A0"
-        android:pathData="M38,39 Q54,33.5 70,39 L70,53 Q70,69 54,79 Q38,69 38,53 Z"/>
+        android:pathData="M38,40.5 Q54,35.6 70,40.5 L70,53.1 Q70,67.5 54,76.5 Q38,67.5 38,53.1 Z"/>
 </vector>
