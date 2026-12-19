@@ -6,4 +6,3 @@ rust-core/.cargo/
 app/src/main/jniLibs/
 *.apk
 *.idsig
-app/src/main/res/mipmap-*/ic_app*.png

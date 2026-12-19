@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Generate legacy PNG launcher mipmaps (all densities) from the same
-design as res/drawable/ic_launcher_foreground.xml + background.
+"""Generate PNG launcher mipmaps (all densities) from the same design
+as res/drawable/ic_launcher_foreground.xml + background.
 
-Why: some OEM Settings special-access lists (Usage access, VPN,
-Always-on) fail to load an adaptive-icon-only app and show the generic
-Android icon. Density PNGs beside mipmap-anydpi-v26 fix that. The PNGs
-are generated at build time (build-apk.sh) so the repo stays text-only.
-Needs python3 + Pillow; if Pillow is missing the build continues with
-the adaptive icon only.
+The manifest uses the standard @mipmap/ic_launcher pattern: adaptive
+icon (mipmap-anydpi-v26) on Android 8+, these density PNGs as the
+fallback every other loader (OEM Settings lists included) reads.
+Generated at build time (build-apk.sh). Needs python3 + Pillow.
 """
 import os
 import sys
@@ -71,16 +69,12 @@ for name, size in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
                    ("xxhdpi", 144), ("xxxhdpi", 192)]:
     folder = os.path.join(RES, "mipmap-" + name)
     os.makedirs(folder, exist_ok=True)
-    # Legacy ic_launcher stays palette-quantized (unused by the
-    # manifest now; keeps APK size down).
-    render(size).quantize(colors=64, method=Image.FASTOCTREE).save(
-        os.path.join(folder, "ic_launcher.png"), optimize=True)
-    render(size, True).quantize(colors=64, method=Image.FASTOCTREE).save(
-        os.path.join(folder, "ic_launcher_round.png"), optimize=True)
-    # ic_app is what the manifest references: PNG-only at every
-    # density, no anydpi adaptive variant, so Settings lists that
-    # cannot render vector/adaptive icons still get a bitmap.
-    render(size).save(os.path.join(folder, "ic_app.png"), optimize=True)
-    render(size, True).save(os.path.join(folder, "ic_app_round.png"),
+    # Standard pattern: the manifest references @mipmap/ic_launcher,
+    # which is the adaptive icon in mipmap-anydpi-v26 on Android 8+
+    # and these density PNGs everywhere else. Truecolor RGBA, not
+    # palette-quantized: palette PNGs confuse some OEM icon loaders.
+    render(size).save(os.path.join(folder, "ic_launcher.png"),
+                      optimize=True)
+    render(size, True).save(os.path.join(folder, "ic_launcher_round.png"),
                             optimize=True)
-print("legacy PNG mipmaps generated")
+print("launcher PNG mipmaps generated")
