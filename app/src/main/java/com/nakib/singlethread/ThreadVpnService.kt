@@ -20,6 +20,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Process
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -695,6 +697,7 @@ class ThreadVpnService : VpnService() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_single_thread)
+            .setLargeIcon(logoBitmap())
             .setContentTitle("Single Thread")
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
@@ -704,6 +707,25 @@ class ThreadVpnService : VpnService() {
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
             .build()
+    }
+
+    // Full-colour app logo for the notification large icon, rendered once
+    // from the vector drawable and cached (128px, ~64 KB, freed with the
+    // process). The small icon stays an alpha-mask silhouette because
+    // Android renders it in a single colour.
+    @Volatile private var cachedLogo: Bitmap? = null
+
+    private fun logoBitmap(): Bitmap? {
+        cachedLogo?.let { return it }
+        return runCatching {
+            val d = getDrawable(R.drawable.ic_logo_color) ?: return null
+            val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            d.setBounds(0, 0, canvas.width, canvas.height)
+            d.draw(canvas)
+            cachedLogo = bmp
+            bmp
+        }.getOrNull()
     }
 
     private fun appLabel(pkg: String): String {

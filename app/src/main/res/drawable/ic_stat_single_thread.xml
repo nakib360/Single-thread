@@ -1,13 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Notification small icon: white silhouette of the shield with the
-     single outgoing thread, matching the launcher icon. -->
+<!-- Notification small icon: alpha-mask silhouette of the real app logo —
+     three lines converge from the left into the shield, one line leaves
+     from behind it to the right. Android renders small icons as a single
+     colour mask, so the shape (not the colour) must read clearly at
+     24dp: thick strokes, shield centred, lines kept inside the canvas. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24"
     android:tint="#FFFFFF">
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M5,4.5 Q9.5,3 14,4.5 L14,11 Q14,17 9.5,20.5 Q5,17 5,11 Z"/>
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="2"
+    <!-- outgoing thread first, so the shield covers its start -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.2"
         android:strokeLineCap="round" android:fillColor="#00000000"
-        android:pathData="M14,12 L21,12"/>
+        android:pathData="M12,12 L22.5,12"/>
+    <!-- three incoming lines -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,5.5 C4,5.5 5.5,7.5 7.5,9.3"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,12 L7,12"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,18.5 C4,18.5 5.5,16.5 7.5,14.7"/>
+    <!-- solid shield, centred -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M7,4.8 Q12,3.2 17,4.8 L17,11.5 Q17,17.2 12,20.8 Q7,17.2 7,11.5 Z"/>
 </vector>
