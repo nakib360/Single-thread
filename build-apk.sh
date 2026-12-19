@@ -26,6 +26,11 @@ KOTLIN_LIB="$HOME/tools/kotlinc/lib"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 bash build-rust.sh
+# Legacy PNG launcher mipmaps beside the adaptive icon, so OEM Settings
+# lists (Usage access, VPN, Always-on) show the real logo instead of the
+# generic Android icon. Generated, not committed (repo stays text-only).
+python3 tools/make-launcher-icons.py || \
+  echo "warning: legacy PNG mipmaps not generated; adaptive icon only" >&2
 mkdir -p app/src/main/assets
 
 rm -rf build/manual && mkdir -p build/manual/{res,gen,classes,dex}
