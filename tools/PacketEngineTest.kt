@@ -327,6 +327,25 @@ fun main() {
         t3.seed("com.whatsapp")
         check(t3.foreground == null, "seed does not override home state")
     }
+    run {
+        // Home-surface recognition (1.1.9): recents/launcher must
+        // never be shown by name anywhere — notification or
+        // whitelist list — whatever package/label it hides under.
+        check(ForegroundTracker.isHomeSurface("com.android.quickstep"),
+            "known recents package is home surface")
+        check(ForegroundTracker.isHomeSurface("com.coloros.recents", "Quickstep"),
+            "recents label is home surface")
+        check(ForegroundTracker.isHomeSurface("com.example.quickstep.ui"),
+            "quickstep in package name is home surface")
+        check(ForegroundTracker.isHomeSurface("com.oppo.launcher"),
+            "known launcher is home surface")
+        check(ForegroundTracker.isHomeSurface("com.example.launcher"),
+            "launcher suffix is home surface")
+        check(!ForegroundTracker.isHomeSurface("com.whatsapp", "WhatsApp"),
+            "regular app is not home surface")
+        check(!ForegroundTracker.isHomeSurface("com.android.chrome", "Chrome"),
+            "browser is not home surface")
+    }
 
     println("ALL PACKET ENGINE TESTS PASSED")
 }

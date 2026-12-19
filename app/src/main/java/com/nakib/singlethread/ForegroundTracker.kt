@@ -84,7 +84,7 @@ class ForegroundTracker(private val homeGraceMs: Long = HOME_GRACE_MS) {
 
     /** Seed fallback when no events exist at all (restart in one app). */
     fun seed(pkg: String?) {
-        if (!seenAny) foreground = pkg
+        if (!seenAny && pkg != null && !isHomeSurface(pkg)) foreground = pkg
     }
 
     /** Safe-state: detection unreliable, nobody keeps access. */
@@ -96,9 +96,44 @@ class ForegroundTracker(private val homeGraceMs: Long = HOME_GRACE_MS) {
     companion object {
         // Long enough to pass through recents/launcher while
         // switching, short enough that home feels realtime
-        // (1 s poll + grace = cleared within ~2 s of Home).
-        const val HOME_GRACE_MS = 1_000L
+        // (0.5 s poll + grace = cleared within ~1.2 s of Home).
+        const val HOME_GRACE_MS = 700L
         private const val MAX_SEEN = 512
         private const val SEED_WINDOW_MS = 300_000L
+
+        // Launcher / recents packages across OEMs. The recents
+        // component is often a different package from the home
+        // activity, so resolving HOME alone misses it.
+        val KNOWN_HOME_PACKAGES = setOf(
+            "com.android.quickstep",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.oppo.launcher",
+            "com.coloros.launcher",
+            "com.realme.launcher",
+            "com.oneplus.launcher",
+            "com.bbk.launcher2",
+            "com.miui.home",
+            "com.sec.android.app.launcher",
+            "com.huawei.android.launcher",
+            "com.transsion.hilauncher",
+            "com.motorola.launcher3"
+        )
+
+        /**
+         * True for home / launcher / recents surfaces, which must
+         * never be treated — or shown — as a regular app: not as
+         * foreground, not in the notification, not in the
+         * whitelist list. [label] is the app's display label when
+         * known; the recents component on ColorOS is labelled
+         * "Quickstep" under a package that gives nothing away.
+         */
+        fun isHomeSurface(pkg: String, label: String? = null): Boolean {
+            if (pkg in KNOWN_HOME_PACKAGES) return true
+            val lower = pkg.lowercase()
+            if ("quickstep" in lower) return true
+            if (lower.endsWith(".launcher") || ".launcher." in lower) return true
+            return label != null && label.equals("Quickstep", ignoreCase = true)
+        }
     }
 }

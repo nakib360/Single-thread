@@ -339,15 +339,24 @@ class ThreadVpnService : VpnService() {
             candidatesAt = now
         }
         updateForeground(now)
+        // Belt and braces: a home/launcher/recents surface must
+        // never be the "online app" — not in the notification and
+        // not in the blocking decision — even if an event ever
+        // slips past classify() (e.g. recents resumed arriving
+        // after the real app's event during a launcher transition
+        // on an OEM build whose recents package/label we do not
+        // recognise yet). The real app's own resumed event then
+        // sets the foreground and its real name shows.
+        val fg = foreground?.takeUnless { isHomePackage(it) }
         val whitelist = Prefs.whitelist(this)
-        val blocked = if (foreground == lastDecisionFg &&
+        val blocked = if (fg == lastDecisionFg &&
             whitelist == lastDecisionWhitelist &&
             candidates === lastDecisionCandidates && lastDecisionBlocked != null
         ) {
             lastDecisionBlocked!!
         } else {
-            RustCore.blocked(foreground, whitelist, candidatesJoined()).also {
-                lastDecisionFg = foreground
+            RustCore.blocked(fg, whitelist, candidatesJoined()).also {
+                lastDecisionFg = fg
                 lastDecisionWhitelist = whitelist
                 lastDecisionCandidates = candidates
                 lastDecisionBlocked = it
@@ -403,8 +412,13 @@ class ThreadVpnService : VpnService() {
             else "⚠ Grant VPN permission — guard paused"
         }
         val names = LinkedHashSet<String>()
-        foreground?.let { names.add(appLabel(it)) }
-        for (pkg in Prefs.whitelist(this).sorted()) names.add(appLabel(pkg))
+        // Home / launcher / recents never appear by name here,
+        // even if an old whitelist entry still contains one.
+        foreground?.takeUnless { isHomePackage(it) }
+            ?.let { names.add(appLabel(it)) }
+        for (pkg in Prefs.whitelist(this).sorted()) {
+            if (!isHomePackage(pkg)) names.add(appLabel(pkg))
+        }
         if (names.isEmpty()) {
             return if (bn) "কেউ internet পাচ্ছে না" else "No app is online"
         }
@@ -511,11 +525,8 @@ class ThreadVpnService : VpnService() {
      */
     private fun isHomePackage(pkg: String, checkLabel: Boolean = true): Boolean {
         if (pkg in homePackages()) return true
-        if (pkg in KNOWN_HOME_PACKAGES) return true
-        val lower = pkg.lowercase()
-        if ("quickstep" in lower) return true
-        if (lower.endsWith(".launcher") || ".launcher." in lower) return true
-        return checkLabel && appLabel(pkg).equals("Quickstep", ignoreCase = true)
+        return ForegroundTracker.isHomeSurface(
+            pkg, if (checkLabel) appLabel(pkg) else null)
     }
 
     private fun homePackages(): Set<String> {
@@ -556,7 +567,7 @@ class ThreadVpnService : VpnService() {
         exempt.add(packageName)
         // Launcher / home / recents (incl. Quickstep) never blocked.
         exempt.addAll(homePackages())
-        exempt.addAll(KNOWN_HOME_PACKAGES)
+        exempt.addAll(ForegroundTracker.KNOWN_HOME_PACKAGES)
         runCatching {
             getSystemService(TelecomManager::class.java)?.defaultDialerPackage
         }.getOrNull()?.let { exempt.add(it) }
@@ -1118,7 +1129,7 @@ class ThreadVpnService : VpnService() {
         const val ACTION_WATCHDOG = "com.nakib.singlethread.WATCHDOG"
         private const val CHANNEL = "guard"
         private const val NOTIF_ID = 1
-        private const val POLL_MS = 1000L
+        private const val POLL_MS = 500L
         private const val POLL_MS_SCREEN_OFF = 5000L
         private const val SEED_WINDOW_MS = 300_000L
         private const val EVENT_OVERLAP_MS = 5_000L
@@ -1147,25 +1158,6 @@ class ThreadVpnService : VpnService() {
          */
         @Volatile var alive = false
             private set
-
-        // Launcher / recents packages across OEMs. The recents
-        // component (Quickstep) is often a different package from
-        // the home activity, so resolving HOME alone misses it.
-        private val KNOWN_HOME_PACKAGES = setOf(
-            "com.android.quickstep",
-            "com.android.launcher3",
-            "com.google.android.apps.nexuslauncher",
-            "com.oppo.launcher",
-            "com.coloros.launcher",
-            "com.realme.launcher",
-            "com.oneplus.launcher",
-            "com.bbk.launcher2",
-            "com.miui.home",
-            "com.sec.android.app.launcher",
-            "com.huawei.android.launcher",
-            "com.transsion.hilauncher",
-            "com.motorola.launcher3"
-        )
 
         // System connectivity stack: never routed into the blackhole,
         // or network validation and Private DNS checks break. (The

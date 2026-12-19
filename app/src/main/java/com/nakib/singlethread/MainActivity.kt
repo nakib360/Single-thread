@@ -383,7 +383,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.8"
+            text = "Single Thread · 1.1.9"
             textSize = 12f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -498,9 +498,20 @@ class MainActivity : Activity() {
 
     private fun launchableApps(): List<Pair<String, String>> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        // Home / launcher / recents surfaces are not apps the user
+        // can whitelist, and their names (e.g. the ColorOS recents
+        // component) must never show in this list.
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val homePkgs = runCatching {
+            packageManager.queryIntentActivities(
+                homeIntent, android.content.pm.PackageManager.MATCH_ALL
+            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        }.getOrDefault(emptySet())
         return packageManager.queryIntentActivities(intent, 0)
             .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
             .filter { it.second != packageName }
+            .filter { it.second !in homePkgs }
+            .filter { !ForegroundTracker.isHomeSurface(it.second, it.first) }
             .distinctBy { it.second }
             .sortedBy { it.first.lowercase() }
     }
