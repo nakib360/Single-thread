@@ -5,3 +5,4 @@
 -keepclassmembers class com.nakib.singlethread.RustCore { native <methods>; }
 -dontwarn org.jetbrains.annotations.**
 -keep class com.nakib.singlethread.GuardJobService { *; }
+-keep class com.nakib.singlethread.GuardApp { *; }
