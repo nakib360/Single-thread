@@ -203,7 +203,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_shield)
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
             })
         })
         header.addView(LinearLayout(this).apply {
@@ -395,7 +395,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.17"
+            text = "Single Thread · 1.1.18"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER

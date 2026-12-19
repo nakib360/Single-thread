@@ -1,14 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Lucide-style thin stroke icon (1.75/24, round caps, no fill). -->
+<!-- In-app header logo: green version of the notification small icon
+     (ic_stat_single_thread) — identical shape (three lines converge
+     from the left into the shield, one line leaves from behind it to
+     the right), coloured in the app accent greens instead of the
+     notification's black-and-white mask. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24"
-    android:tint="#0E7C66">
-    <path
-        android:pathData="M12,3 L19,5.5 V11 C19,16 16,19.5 12,21 C8,19.5 5,16 5,11 V5.5 Z"
-        android:strokeWidth="1.75"
-        android:strokeColor="#000000"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:fillColor="@android:color/transparent" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- outgoing thread first, so the shield covers its start -->
+    <path android:strokeColor="#22A06B" android:strokeWidth="2.2"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M12,12 L22.5,12"/>
+    <!-- three incoming lines -->
+    <path android:strokeColor="#0F6E5C" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,5.5 C4,5.5 5.5,7.5 7.5,9.3"/>
+    <path android:strokeColor="#0F6E5C" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,12 L7,12"/>
+    <path android:strokeColor="#0F6E5C" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M1.5,18.5 C4,18.5 5.5,16.5 7.5,14.7"/>
+    <!-- solid shield, centred — same shape as the notification icon -->
+    <path android:fillColor="#0F6E5C"
+        android:pathData="M7,6.9 Q12,5.8 17,6.9 L17,11.9 Q17,15.6 12,18.3 Q7,15.6 7,11.9 Z"/>
 </vector>
