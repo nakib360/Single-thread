@@ -7,7 +7,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.VpnService
@@ -61,13 +63,14 @@ class MainActivity : Activity() {
     private fun t(bangla: String, english: String) = if (bn) bangla else english
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private val ink = Color.parseColor("#10201C")
-    private val muted = Color.parseColor("#5A6B66")
-    private val accent = Color.parseColor("#0E7C66")
-    private val accentSoft = Color.parseColor("#E3F2EE")
+    private val ink = Color.parseColor("#1B2521")
+    private val muted = Color.parseColor("#67736D")
+    private val accent = Color.parseColor("#0F6E5C")
+    private val accentSoft = Color.parseColor("#E7F0EC")
     private val warn = Color.parseColor("#B45309")
     private val warnSoft = Color.parseColor("#FEF3C7")
-    private val line = Color.parseColor("#E4EAE7")
+    private val line = Color.parseColor("#E8ECE9")
+    private val page = Color.parseColor("#F4F6F5")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -117,12 +120,12 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(Color.WHITE)
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), line)
+            cornerRadius = dp(14).toFloat()
         }
-        setPadding(dp(16), dp(16), dp(16), dp(16))
+        elevation = dp(1).toFloat()
+        setPadding(dp(18), dp(18), dp(18), dp(18))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(12)
+            bottomMargin = dp(14)
         }
     }
 
@@ -132,16 +135,17 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(iconRes)
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                setColorFilter(muted)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
             })
             addView(TextView(this@MainActivity).apply {
                 this.text = text
-                textSize = 15f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                setTextColor(ink)
-                setPadding(dp(8), 0, 0, 0)
+                textSize = 13.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(muted)
+                setPadding(dp(7), 0, 0, 0)
             })
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(12))
         }
 
     private fun bodyText(text: String, size: Float = 13.5f): TextView =
@@ -149,7 +153,7 @@ class MainActivity : Activity() {
             this.text = text
             textSize = size
             setTextColor(muted)
-            setLineSpacing(0f, 1.25f)
+            setLineSpacing(0f, 1.35f)
         }
 
     private fun pillButton(text: String, filled: Boolean, onClick: () -> Unit): Button =
@@ -158,15 +162,21 @@ class MainActivity : Activity() {
             textSize = 14f
             isAllCaps = false
             stateListAnimator = null
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
+            val shape = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
                 if (filled) setColor(accent)
                 else {
-                    setColor(Color.WHITE)
-                    setStroke(dp(1), accent)
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), Color.parseColor("#C9D4CF"))
                 }
             }
-            setTextColor(if (filled) Color.WHITE else accent)
+            background = RippleDrawable(
+                ColorStateList.valueOf(
+                    if (filled) Color.parseColor("#33FFFFFF")
+                    else Color.parseColor("#140F6E5C")),
+                shape, shape)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (filled) Color.WHITE else ink)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             setOnClickListener { onClick() }
         }
@@ -174,26 +184,26 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F5F8F7"))
-            setPadding(dp(16), dp(20), dp(16), dp(16))
+            setBackgroundColor(page)
+            setPadding(dp(18), dp(22), dp(18), dp(18))
         }
 
         // Header: shield mark + title + language pill.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), 0, dp(4), dp(16))
+            setPadding(dp(2), 0, dp(2), dp(20))
         }
         header.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(accentSoft)
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(12).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_shield)
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
             })
         })
         header.addView(LinearLayout(this).apply {
@@ -202,13 +212,14 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             addView(TextView(this@MainActivity).apply {
                 text = "Single Thread"
-                textSize = 21f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textSize = 20f
+                letterSpacing = -0.01f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(ink)
             })
             addView(bodyText(
                 t("একবারে শুধু সামনের অ্যাপ internet পাবে",
-                    "Only the foreground app gets internet"), 12.5f))
+                    "Only the foreground app gets internet"), 13f))
         })
         header.addView(pillButton(if (bn) "EN" else "বাংলা", filled = false) {
             bn = !bn
@@ -224,7 +235,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         statusDot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(muted)
@@ -232,14 +243,15 @@ class MainActivity : Activity() {
         }
         statusRow.addView(statusDot)
         statusTitle = TextView(this).apply {
-            textSize = 17f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 17.5f
+            letterSpacing = -0.01f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(ink)
             setPadding(dp(10), 0, 0, 0)
         }
         statusRow.addView(statusTitle)
         statusCard.addView(statusRow)
-        statusSub = bodyText("").apply { setPadding(dp(22), dp(4), 0, dp(14)) }
+        statusSub = bodyText("", 13.5f).apply { setPadding(dp(20), dp(5), 0, dp(16)) }
         statusCard.addView(statusSub)
         toggleBtn = pillButton("", filled = true) { onToggle() }.apply {
             // Long-press always turns the guard fully OFF, even in
@@ -254,8 +266,8 @@ class MainActivity : Activity() {
                     true
                 } else false
             }
-            layoutParams = LinearLayout.LayoutParams(-1, dp(52))
-            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(-1, dp(50))
+            textSize = 15.5f
         }
         statusCard.addView(toggleBtn)
         root.addView(statusCard)
@@ -347,12 +359,12 @@ class MainActivity : Activity() {
             setTextColor(ink)
             setHintTextColor(muted)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F0F4F2"))
-                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#EFF2F0"))
+                cornerRadius = dp(10).toFloat()
             }
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(6)
             }
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
@@ -383,15 +395,15 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.16"
-            textSize = 12f
+            text = "Single Thread · 1.1.17"
+            textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, dp(8))
         })
 
         setContentView(ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#F5F8F7"))
+            setBackgroundColor(page)
             addView(root)
         })
         renderWhitelist()
@@ -401,8 +413,8 @@ class MainActivity : Activity() {
     private fun divider(): View = View(this).apply {
         setBackgroundColor(line)
         layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
-            topMargin = dp(10)
-            bottomMargin = dp(10)
+            topMargin = dp(12)
+            bottomMargin = dp(12)
         }
     }
 
@@ -412,22 +424,28 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(
+                android.R.attr.selectableItemBackground, tv, true)
+            setBackgroundResource(tv.resourceId)
         }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             addView(TextView(this@MainActivity).apply {
                 text = title
-                textSize = 14.5f
+                textSize = 15f
                 setTextColor(ink)
+                setPadding(0, 0, 0, dp(2))
             })
-            addView(bodyText(sub, 12.5f))
+            addView(bodyText(sub, 13f))
         }
         row.addView(texts)
         row.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_alert)
             tag = "state-icon"
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
                 leftMargin = dp(10)
             }
         })
@@ -439,7 +457,7 @@ class MainActivity : Activity() {
         val icon = row.findViewWithTag<ImageView>("state-icon") ?: return
         icon.setImageResource(if (ok) R.drawable.ic_check else R.drawable.ic_alert)
         icon.setColorFilter(if (ok) accent else warn)
-        row.alpha = if (ok) 0.75f else 1f
+        row.alpha = if (ok) 0.72f else 1f
     }
 
     private fun renderWhitelist() {
@@ -463,15 +481,15 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(7), 0, dp(7))
+                setPadding(0, dp(9), 0, dp(9))
             }
             row.addView(ImageView(this).apply {
                 runCatching { setImageDrawable(packageManager.getApplicationIcon(pkg)) }
-                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             })
             row.addView(TextView(this).apply {
                 text = label
-                textSize = 14.5f
+                textSize = 15f
                 setTextColor(ink)
                 setPadding(dp(12), 0, dp(8), 0)
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
@@ -479,6 +497,14 @@ class MainActivity : Activity() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
             row.addView(Switch(this).apply {
+                thumbTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked),
+                        intArrayOf()),
+                    intArrayOf(Color.WHITE, Color.parseColor("#FAFAFA")))
+                trackTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked),
+                        intArrayOf()),
+                    intArrayOf(accent, Color.parseColor("#CBD3CF")))
                 isChecked = pkg in whitelist
                 setOnCheckedChangeListener { _, on ->
                     Prefs.setWhitelisted(this@MainActivity, pkg, on)

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No action bar: the UI already carries the app name in its own
+         header, so the default theme's black "Single Thread" bar on
+         top was a duplicate. Status bar matches the UI background
+         (#F4F6F5) with dark icons so the screen starts clean. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#F4F6F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F4F6F5</item>
+    </style>
+</resources>

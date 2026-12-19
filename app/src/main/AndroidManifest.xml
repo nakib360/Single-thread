@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nakib.singlethread"
-    android:versionCode="126" android:versionName="1.1.16">
+    android:versionCode="127" android:versionName="1.1.17">
 
     <!-- Foreground service so the guard survives in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -58,6 +58,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
+        android:theme="@style/AppTheme"
         android:supportsRtl="true">
 
         <activity
