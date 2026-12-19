@@ -383,7 +383,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.10"
+            text = "Single Thread · 1.1.11"
             textSize = 12f
             setTextColor(muted)
             gravity = Gravity.CENTER

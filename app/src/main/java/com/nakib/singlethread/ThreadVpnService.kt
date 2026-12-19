@@ -400,16 +400,17 @@ class ThreadVpnService : VpnService() {
         }
     }
 
-    /** Names of apps currently allowed online — nothing else. */
+    /**
+     * Names of apps currently allowed online — nothing else.
+     * Notification text is always English, regardless of the in-app
+     * EN/বাংলা toggle (that toggle only affects the app UI).
+     */
     private fun allowedNamesText(): String {
-        val bn = Prefs.bangla(this)
         if (!usageAccessOk) {
-            return if (bn) "⚠ Usage access অনুমতি দাও — guard থেমে আছে"
-            else "⚠ Grant Usage access — guard paused"
+            return "⚠ Grant Usage access — guard paused"
         }
         if (establishFailed) {
-            return if (bn) "⚠ VPN অনুমতি দাও — guard থেমে আছে"
-            else "⚠ Grant VPN permission — guard paused"
+            return "⚠ Grant VPN permission — guard paused"
         }
         val names = LinkedHashSet<String>()
         // Home / launcher / recents never appear by name here,
@@ -420,10 +421,10 @@ class ThreadVpnService : VpnService() {
             if (!isHomePackage(pkg)) names.add(appLabel(pkg))
         }
         if (names.isEmpty()) {
-            return if (bn) "কেউ internet পাচ্ছে না" else "No app is online"
+            return "No app is online"
         }
         val joined = names.joinToString(", ")
-        return if (bn) "internet পাচ্ছে: $joined" else "Online: $joined"
+        return "Online: $joined"
     }
 
     private fun hasUsageAccess(): Boolean {
