@@ -61,10 +61,37 @@ Nothing else is sent anywhere.
 - Only one VPN can run at a time on Android.
 - Non-whitelisted apps get notifications only when opened.
 - Foreground detection polls every 1 s; battery cost is small but real.
+- This is not complete network isolation: blocked apps' own DNS
+  (port 53/853) is forwarded unchanged by design, so DNS-based
+  tunnelling over those ports is theoretically possible. That is
+  the accepted trade-off for never breaking the phone's DNS.
+- The TCP DNS proxy is a small purpose-built proxy, not a full
+  TCP stack: it reassembles the client stream in order (bounded
+  reorder buffer), retransmits unacked server segments on
+  duplicate ACK / timeout, and handles FIN/RST and port reuse,
+  but has no window scaling, SACK, or congestion control.
+  Long-lived DNS-over-TLS connections idle out after 30 s and
+  reconnect, which DoT clients handle routinely.
+- OEM background killers (e.g. ColorOS) and force-stop can still
+  stop the guard; Always-on VPN + auto-start + battery exemption
+  (setup screen) are the strongest available protection. Android
+  10+ (minSdk 29), arm64 only.
 
 ## Build
-Manual pipeline: `bash build-apk.sh` with
-`SINGLETHREAD_KEYSTORE_PASSWORD` set (see HalkaBoard for the pattern).
-Rust tests: `cd rust-core && cargo test --release`.
-Packet engine tests (host JVM):
-`kotlinc app/src/main/java/com/nakib/singlethread/PacketEngine.kt tools/RustCoreStub.kt tools/PacketEngineTest.kt -include-runtime -d /tmp/pet.jar && java -jar /tmp/pet.jar`
+Manual pipeline only — there is no Gradle build in this repo.
+Requirements: JDK 17, Android SDK platform 34 + build-tools
+34.0.0, NDK 26.3.11579264, kotlinc, cargo with the
+aarch64-linux-android target, and the signing keystore
+(`singlethread.keystore`, not in git) with
+`SINGLETHREAD_KEYSTORE_PASSWORD` set. Tool paths default to
+`~/tools` and `~/Android/sdk`; override with `JAVA_HOME`,
+`ANDROID_HOME`, `KOTLINC`, `ANDROID_NDK_HOME`. Then:
+`bash build-apk.sh` (aapt2 -> kotlinc incl. generated R.java ->
+R8 -> zipalign -> apksigner v1+v2+v3, verified at the end).
+
+Tests:
+- Rust: `cd rust-core && cargo test --release`
+- Packet engine (host JVM):
+  `kotlinc app/src/main/java/com/nakib/singlethread/PacketEngine.kt tools/RustCoreStub.kt tools/PacketEngineTest.kt -include-runtime -d /tmp/pet.jar && java -jar /tmp/pet.jar`
+- CI (`.github/workflows/ci.yml`) runs both test suites and
+  validates the build scripts on every push.

@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Manual APK build pipeline (no Gradle needed):
-# aapt2 (resources) -> kotlinc + javac (code) -> R8 (shrink/obfuscate/dex)
+# aapt2 (resources) -> kotlinc + javac R.java (code) -> R8 (shrink/obfuscate/dex)
 # -> zipalign -> apksigner
-# Gradle files are also in the repo for Android Studio users; this script is
-# the lightweight path used to produce the release APK.
+# There is no Gradle build in this repo (no build.gradle/settings.gradle);
+# this manual pipeline is the only supported build. It needs: JDK 17,
+# Android SDK platform 34 + build-tools 34.0.0, NDK 26.3.11579264,
+# kotlinc, cargo + aarch64-linux-android target, and the signing
+# keystore (singlethread.keystore, not in git) with
+# SINGLETHREAD_KEYSTORE_PASSWORD set. Paths default to ~/tools and
+# ~/Android/sdk; override with JAVA_HOME, ANDROID_HOME, KOTLINC,
+# ANDROID_NDK_HOME.
 set -euo pipefail
 if [ -z "${SINGLETHREAD_KEYSTORE_PASSWORD:-}" ]; then
   echo "error: SINGLETHREAD_KEYSTORE_PASSWORD is not set; export it before building a release APK" >&2
@@ -20,6 +26,7 @@ KOTLIN_LIB="$HOME/tools/kotlinc/lib"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 bash build-rust.sh
+mkdir -p app/src/main/assets
 
 rm -rf build/manual && mkdir -p build/manual/{res,gen,classes,dex}
 # 1. resources
@@ -37,6 +44,16 @@ find app/src/main/java build/manual/gen -name "*.kt" -o -name "*.java" > build/m
   -classpath "$ANDROID_JAR" \
   -jvm-target 17 \
   -d build/manual/classes.jar
+# kotlinc does not emit bytecode for Java sources: R.java constants
+# are inlined, but R.class itself would be missing from the DEX.
+# Compile it with javac and merge so the class really exists.
+mkdir -p build/manual/rclasses
+javac -cp build/manual/classes.jar:"$ANDROID_JAR" -d build/manual/rclasses \
+  $(find build/manual/gen -name '*.java')
+(cd build/manual/rclasses && zip -q ../classes.jar $(find . -name '*.class'))
+if ! unzip -l build/manual/classes.jar | grep -q 'com/nakib/singlethread/R.class'; then
+  echo "error: R.class missing from classes.jar" >&2; exit 1
+fi
 # 3. dex with R8 shrink + obfuscation (app classes + kotlin stdlib).
 # There is no standalone `r8` binary in build-tools, but d8.jar
 # contains the R8 main class; keep rules live in app/proguard-rules.pro
@@ -73,7 +90,7 @@ fi
 # .so cannot be mapped directly from the APK.
 cp build/manual/base.apk build/manual/unsigned.apk
 cd build/manual
-zip -9 -q unsigned.apk -j dex/classes.dex
+zip -9 -q unsigned.apk -j dex/classes*.dex
 mkdir -p lib/arm64-v8a
 cp ../../app/src/main/jniLibs/arm64-v8a/libsinglethread_core.so lib/arm64-v8a/
 zip -9 -q unsigned.apk lib/arm64-v8a/libsinglethread_core.so
@@ -87,8 +104,8 @@ cd ../..
 "$BT/apksigner" sign \
   --min-sdk-version 23 \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --ks singlethread.keystore --ks-pass pass:$SINGLETHREAD_KEYSTORE_PASSWORD \
-  --key-pass pass:$SINGLETHREAD_KEYSTORE_PASSWORD --ks-key-alias singlethread \
+  --ks singlethread.keystore --ks-pass env:SINGLETHREAD_KEYSTORE_PASSWORD \
+  --key-pass env:SINGLETHREAD_KEYSTORE_PASSWORD --ks-key-alias singlethread \
   --out SingleThread.apk build/manual/aligned.apk
 "$BT/apksigner" verify --verbose --min-sdk-version 23 SingleThread.apk
 ls -lh SingleThread.apk

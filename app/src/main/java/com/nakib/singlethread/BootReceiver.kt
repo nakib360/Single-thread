@@ -17,6 +17,7 @@ class BootReceiver : BroadcastReceiver() {
             intent.action != ACTION_RESURRECT
         ) return
         if (!Prefs.enabled(context)) return
+        if (ThreadVpnService.alive) return // already running: no redundant start
         // If VPN consent is still held (or Always-on VPN is set), we can
         // restart silently. Otherwise the user opens the app once.
         if (VpnService.prepare(context) == null) {

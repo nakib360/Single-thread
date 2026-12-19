@@ -17,6 +17,12 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+// NOTE: Cargo.toml sets panic="abort" for size, so catch_unwind at
+// the JNI boundary cannot actually catch: a panic aborts the
+// process. The invariant is therefore that parse/JNI code is
+// panic-free (all indexing guarded, lengths capped before use);
+// catch_unwind stays as documentation of intent if the profile
+// ever switches to unwind.
 
 pub const SELF_PACKAGE: &str = "com.nakib.singlethread";
 /// Hard caps so a hostile/buggy caller cannot make us allocate unbounded.
@@ -340,7 +346,29 @@ pub fn parse_packet(buf: &[u8]) -> Option<Parsed> {
             let mut hops = 0;
             while matches!(next, 0 | 43 | 60 | 44) {
                 if next == 44 {
-                    return None; // fragment header
+                    // Fragment header: only an atomic fragment
+                    // (offset 0, M=0, RFC 6946) is unfragmented;
+                    // anything else is dropped, never reassembled.
+                    if off + 8 > total {
+                        return None;
+                    }
+                    let frag = u16be(buf, off + 2);
+                    if frag & 0xFFF9 != 0 {
+                        return None;
+                    }
+                    hops += 1;
+                    if hops > 8 {
+                        return None;
+                    }
+                    next = buf[off];
+                    off += 8;
+                    continue;
+                }
+                if next == 43 && off + 4 <= total && buf[off + 3] > 0 {
+                    // Routing header with segments left: header dst
+                    // is not the final destination, so a swapped
+                    // reply would carry the wrong source. Fail closed.
+                    return None;
                 }
                 hops += 1;
                 if hops > 8 || off + 2 > total {
@@ -494,6 +522,9 @@ fn ip_packet(p: &Parsed, proto: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 pub fn tcp_segment(p: &Parsed, seq: u32, ack: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    if payload.len() > 65507 {
+        return Vec::new(); // would wrap length fields; caller falls back
+    }
     let mut tcp = vec![0u8; 20 + payload.len()];
     put16(&mut tcp, 0, p.dst_port);
     put16(&mut tcp, 2, p.src_port);
@@ -548,6 +579,9 @@ pub fn icmp_unreachable(p: &Parsed) -> Vec<u8> {
 }
 
 pub fn udp_reply(p: &Parsed, payload: &[u8]) -> Vec<u8> {
+    if payload.len() > 65507 {
+        return Vec::new();
+    }
     let mut udp = vec![0u8; 8 + payload.len()];
     put16(&mut udp, 0, p.dst_port);
     put16(&mut udp, 2, p.src_port);
@@ -630,7 +664,10 @@ unsafe fn read_jbytes(env: JNIEnv, arr: JByteArray, len: i32) -> Option<Vec<u8>>
     let get_region: unsafe extern "C" fn(JNIEnv, JByteArray, JSize, JSize, *mut u8) =
         jni_fn(env, OFF_GET_BYTE_ARRAY_REGION);
     let arr_len = get_len(env, arr);
-    let n = len.min(arr_len);
+    if len > arr_len {
+        return None; // never silently truncate (Kotlin parse rejects too)
+    }
+    let n = len;
     if n < 0 {
         return None;
     }
@@ -896,5 +933,30 @@ mod packet_tests {
         assert_eq!(u32be(&enc, 7), 111);
         assert_eq!(u32be(&enc, 11), 222);
         assert_eq!(enc[15], FLAG_SYN);
+    }
+    #[test]
+    fn malformed_variants_never_panic() {
+        // Garbage, truncated, bad lengths, bad IHL/data-offset.
+        assert!(parse_packet(&[0xFFu8; 60]).is_none());
+        let pkt = ip4(6, APP, DNS, &tcp(1, 53, 1, 0, FLAG_SYN, &[]));
+        assert!(parse_packet(&pkt[..30]).is_none());
+        let mut bad_udp = ip4(17, APP, DNS, &udp(1, 53, &[1]));
+        put16(&mut bad_udp, 24, 9999);
+        assert!(parse_packet(&bad_udp).is_none());
+        let mut bad_ihl = ip4(17, APP, DNS, &udp(1, 53, &[1]));
+        bad_ihl[0] = 0x44; // IHL 16 < 20
+        assert!(parse_packet(&bad_ihl).is_none());
+        let mut bad_off = ip4(6, APP, DNS, &tcp(1, 53, 1, 0, FLAG_SYN, &[]));
+        bad_off[20 + 12] = 0x40; // data offset 16 < 20
+        assert!(parse_packet(&bad_off).is_none());
+        // IPv6 fragment header dropped; extension chain bounded.
+        let mut v6 = vec![0u8; 48];
+        v6[0] = 0x60;
+        put16(&mut v6, 4, 8);
+        v6[6] = 44; // fragment header
+        assert!(parse_packet(&v6).is_none());
+        // Oversized / empty inputs.
+        assert!(parse_packet(&[]).is_none());
+        assert_eq!(process_packet(&vec![0x45u8; 65535]), vec![KIND_DROP]);
     }
 }

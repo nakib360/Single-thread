@@ -45,6 +45,84 @@ object PacketEngine {
         val isPsh get() = tcpFlags and 0x08 != 0
     }
 
+    /**
+     * Client-to-server TCP byte-stream reassembly for the DNS proxy.
+     * The old proxy treated every segment as contiguous: an
+     * out-of-order segment (gap before it) was forwarded as if the
+     * missing bytes had arrived, silently corrupting the DNS/DoT
+     * stream. This buffer trims retransmitted overlap, holds
+     * out-of-order bytes (bounded) until the gap fills, and only
+     * releases bytes in sequence order. [expected] is the next
+     * sequence number wanted, i.e. the ACK to send.
+     */
+    class TcpReorderBuffer(startSeq: Long, private val maxBuffered: Int = 64 * 1024) {
+        var expected: Long = startSeq and 0xFFFFFFFFL
+            private set
+        private val held = ArrayList<Pair<Long, ByteArray>>() // seq -> bytes
+        private var heldBytes = 0
+
+        /** Signed distance a-b in 32-bit sequence space. */
+        private fun diff(a: Long, b: Long): Int {
+            var d = (a - b) and 0xFFFFFFFFL
+            if (d >= 0x80000000L) d -= 0x100000000L
+            return d.toInt()
+        }
+
+        /**
+         * Offer one segment. Returns in-order bytes now deliverable
+         * upstream (possibly empty). Returns null if the segment
+         * would exceed the buffer bound — caller should reset.
+         */
+        fun offer(seq: Long, data: ByteArray): ByteArray? {
+            if (data.isEmpty()) return ByteArray(0)
+            var s = seq and 0xFFFFFFFFL
+            var d = data
+            val skip = diff(expected, s) // bytes already delivered
+            if (skip >= d.size) return ByteArray(0) // pure retransmit
+            if (skip > 0) {
+                d = d.copyOfRange(skip, d.size)
+                s = expected
+            }
+            if (s != expected) {
+                // Gap: hold (dedupe against already-held ranges).
+                if (heldBytes + d.size > maxBuffered) return null
+                for ((hs, hd) in held) {
+                    if (hs == s && hd.size >= d.size) return ByteArray(0)
+                }
+                held.add(s to d)
+                heldBytes += d.size
+                return ByteArray(0)
+            }
+            val out = ArrayList<ByteArray>()
+            out.add(d)
+            expected = (expected + d.size) and 0xFFFFFFFFL
+            // Drain held segments that now connect (trimming overlap).
+            var progressed = true
+            while (progressed) {
+                progressed = false
+                val it = held.iterator()
+                while (it.hasNext()) {
+                    val (hs, hd) = it.next()
+                    val over = diff(expected, hs)
+                    if (over >= hd.size) {
+                        it.remove(); heldBytes -= hd.size; progressed = true
+                    } else if (over >= 0) {
+                        val fresh = if (over > 0) hd.copyOfRange(over, hd.size) else hd
+                        out.add(fresh)
+                        expected = (expected + fresh.size) and 0xFFFFFFFFL
+                        it.remove(); heldBytes -= hd.size; progressed = true
+                    }
+                }
+            }
+            if (out.size == 1) return out[0]
+            val total = out.sumOf { it.size }
+            val joined = ByteArray(total)
+            var at = 0
+            for (c in out) { System.arraycopy(c, 0, joined, at, c.size); at += c.size }
+            return joined
+        }
+    }
+
     const val FLAG_FIN = 0x01
     const val FLAG_SYN = 0x02
     const val FLAG_RST = 0x04
@@ -86,7 +164,18 @@ object PacketEngine {
         // Walk a bounded chain of extension headers; fragment header = drop.
         var hops = 0
         while (next == 0 || next == 43 || next == 60 || next == 44) {
-            if (next == 44) return null
+            if (next == 44) {
+                // Atomic fragment only (offset 0, M=0); else drop.
+                if (off + 8 > total) return null
+                if (u16(buf, off + 2) and 0xFFF9 != 0) return null
+                if (++hops > 8) return null
+                next = buf[off].toInt() and 0xFF
+                off += 8
+                continue
+            }
+            if (next == 43 && off + 4 <= total && buf[off + 3].toInt() != 0) {
+                return null // routing segments left: dst not final
+            }
             if (++hops > 8 || off + 2 > total) return null
             val extLen = ((buf[off + 1].toInt() and 0xFF) + 1) * 8
             next = buf[off].toInt() and 0xFF

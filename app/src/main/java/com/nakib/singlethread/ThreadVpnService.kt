@@ -72,6 +72,12 @@ class ThreadVpnService : VpnService() {
     private var eventWatermark = 0L
     private val usageEvent = UsageEvents.Event()
     private var usageAccessOk = true
+    private var usageFailSince = 0L
+    private var lastDecisionFg: String? = null
+    private var lastDecisionWhitelist: Set<String>? = null
+    private var lastDecisionCandidates: List<String>? = null
+    private var lastDecisionBlocked: List<String>? = null
+    private var lastLauncherEventAt = 0L
     private var establishFailed = false
 
     // Pinned notification shows only allowed app names; repost only
@@ -87,9 +93,12 @@ class ThreadVpnService : VpnService() {
     private val dnsExecutor = ThreadPoolExecutor(
         2, 8, 30, TimeUnit.SECONDS, ArrayBlockingQueue(64),
         { r -> Thread(r, "st-dns").apply { isDaemon = true } },
-        ThreadPoolExecutor.DiscardPolicy()
+        ThreadPoolExecutor.AbortPolicy()
     )
     private val tcpDns = ConcurrentHashMap<String, TcpDnsConn>()
+    private val udpBuf = object : ThreadLocal<ByteArray>() {
+        override fun initialValue() = ByteArray(65535)
+    }
     @Volatile private var replyWindowStart = 0L
     @Volatile private var replyCount = 0
 
@@ -97,7 +106,10 @@ class ThreadVpnService : VpnService() {
         override fun run() {
             if (!running) return
             runCatching { tick() }
-            handler.postDelayed(this, POLL_MS)
+            val interactive = runCatching {
+                getSystemService(android.os.PowerManager::class.java)?.isInteractive
+            }.getOrNull() ?: true
+            handler.postDelayed(this, if (interactive) POLL_MS else POLL_MS_SCREEN_OFF)
         }
     }
 
@@ -270,6 +282,7 @@ class ThreadVpnService : VpnService() {
                 ?.unregisterNetworkCallback(networkCallback)
         }
         closeTun()
+        dnsExecutor.shutdownNow()
         if (Prefs.enabled(this) && !intentionalStop) {
             scheduleRestart()
             GuardJobService.scheduleExpedited(this)
@@ -279,6 +292,7 @@ class ThreadVpnService : VpnService() {
 
     private fun stopGuard() {
         intentionalStop = true
+        Prefs.setEnabled(this, false)
         alive = false
         Prefs.setHeartbeat(this, 0L)
         cancelAlarms()
@@ -313,19 +327,34 @@ class ThreadVpnService : VpnService() {
             maybeNotify()
             return
         }
-        if (candidates.isEmpty() || now - candidatesAt > CANDIDATES_TTL_MS) {
+        if (candidatesAt == 0L || now - candidatesAt > CANDIDATES_TTL_MS) {
             candidates = blockablePackages()
             candidatesAt = now
         }
         updateForeground(now)
-        val blocked = RustCore.blocked(foreground, Prefs.whitelist(this), candidatesJoined())
+        val whitelist = Prefs.whitelist(this)
+        val blocked = if (foreground == lastDecisionFg &&
+            whitelist == lastDecisionWhitelist &&
+            candidates === lastDecisionCandidates && lastDecisionBlocked != null
+        ) {
+            lastDecisionBlocked!!
+        } else {
+            RustCore.blocked(foreground, whitelist, candidatesJoined()).also {
+                lastDecisionFg = foreground
+                lastDecisionWhitelist = whitelist
+                lastDecisionCandidates = candidates
+                lastDecisionBlocked = it
+            }
+        }
         if (blocked != blockedNow || (tunDead && blocked.isNotEmpty())) {
             // Only remember the set when the TUN actually took it, so a
             // failed establish() (consent momentarily unavailable) is
             // retried next poll instead of silently never blocking.
             if (rebuild(blocked)) {
                 tunDead = false
-                blockedNow = blocked
+                // All blocked packages vanished (added==0, no TUN):
+                // do not remember the set, retry when candidates refresh.
+                blockedNow = if (blocked.isNotEmpty() && tun == null) null else blocked
                 establishFailed = false
             } else {
                 establishFailed = true
@@ -390,30 +419,87 @@ class ThreadVpnService : VpnService() {
         // long window every poll would churn CPU on a 2 GB phone.
         val from = if (eventWatermark == 0L) now - SEED_WINDOW_MS
         else maxOf(eventWatermark - EVENT_OVERLAP_MS, now - SEED_WINDOW_MS)
-        val events = runCatching { usm.queryEvents(from, now) }.getOrNull() ?: return
+        val events = runCatching { usm.queryEvents(from, now) }.getOrNull()
+        if (events == null) {
+            // Safe-state policy: a failing UsageStats query must not
+            // preserve the old foreground app's access forever. After
+            // a grace period, treat foreground as unknown (only the
+            // whitelist stays online) until queries succeed again.
+            // (Usage access fully revoked is handled in tick() as
+            // fail-open, unchanged.)
+            if (usageFailSince == 0L) usageFailSince = now
+            if (now - usageFailSince > USAGE_FAIL_GRACE_MS) foreground = null
+            return
+        }
+        usageFailSince = 0L
         val event = usageEvent
         var latest: String? = null
         var latestTime = 0L
+        var screenOffAt = 0L
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED &&
-                event.timeStamp >= latestTime &&
-                !isTransientPackage(event.packageName)
-            ) {
-                latest = event.packageName
-                latestTime = event.timeStamp
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (event.timeStamp >= latestTime &&
+                        !isTransientPackage(event.packageName)
+                    ) {
+                        latest = event.packageName
+                        latestTime = event.timeStamp
+                    }
+                }
+                // Screen off / lock: nobody is foreground; the last
+                // app must not keep syncing all night.
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN -> {
+                    if (event.timeStamp > screenOffAt) screenOffAt = event.timeStamp
+                }
             }
         }
+        val wasSeed = eventWatermark == 0L
         eventWatermark = now
-        if (latest == null) return // no change: previous foreground stands
+        if (screenOffAt > latestTime && screenOffAt > 0L) {
+            foreground = null
+            launcherStreak = 0
+            return
+        }
+        if (latest == null) {
+            if (wasSeed && foreground == null) seedForegroundFromStats(usm, now)
+            return // no change: previous foreground stands
+        }
         if (launcherPkg == null) launcherPkg = resolveLauncher()
         if (latest == launcherPkg) {
             // Home screen: after a short grace (app switching passes
-            // through the launcher), nobody gets internet.
-            if (++launcherStreak >= 2) foreground = null
+            // through the launcher), nobody gets internet. Count
+            // distinct events only: the overlap window replays the
+            // same event on consecutive polls.
+            if (latestTime != lastLauncherEventAt) {
+                lastLauncherEventAt = latestTime
+                if (++launcherStreak >= 2) foreground = null
+            }
         } else {
             launcherStreak = 0
             foreground = latest
+        }
+    }
+
+    /**
+     * Restart seed fallback: if no ACTIVITY_RESUMED event exists in
+     * the seed window (user has been in one app for >5 min), infer
+     * the foreground app from lastTimeVisible so the app in front
+     * is not blocked until the next switch.
+     */
+    private fun seedForegroundFromStats(usm: UsageStatsManager, now: Long) {
+        runCatching {
+            val stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY, now - 24 * 3600_000L, now)
+            val best = stats
+                ?.filter { !isTransientPackage(it.packageName) }
+                ?.maxByOrNull { it.lastTimeVisible }
+            if (best != null && best.lastTimeVisible > 0L) {
+                if (launcherPkg == null) launcherPkg = resolveLauncher()
+                foreground = if (best.packageName == launcherPkg) null
+                else best.packageName
+            }
         }
     }
 
@@ -557,7 +643,9 @@ class ThreadVpnService : VpnService() {
                     val p = PacketEngine.process(buf, n) ?: continue
                     when (p.kind) {
                         PacketEngine.Kind.DNS_UDP ->
-                            dnsExecutor.execute { forwardUdpDns(p, output, fd) }
+                            runCatching {
+                                dnsExecutor.execute { forwardUdpDns(p, output, fd) }
+                            } // saturated: drop query, client retries
                         PacketEngine.Kind.DNS_TCP -> handleTcpDns(p, output, fd)
                         PacketEngine.Kind.TCP_RST, PacketEngine.Kind.UDP_ICMP ->
                             if (replyAllowed()) p.reply?.let { writeTun(output, fd, it) }
@@ -594,6 +682,7 @@ class ThreadVpnService : VpnService() {
 
     /** Forward one UDP DNS query unchanged to the server the app chose. */
     private fun forwardUdpDns(p: PacketEngine.Parsed, output: FileOutputStream, fd: ParcelFileDescriptor) {
+        if (!running || tun !== fd) return // stale session: do not send
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket()
@@ -602,10 +691,17 @@ class ThreadVpnService : VpnService() {
             val dst = InetAddress.getByAddress(p.dst)
             socket.connect(InetSocketAddress(dst, p.dstPort))
             socket.send(DatagramPacket(p.payload, p.payload.size))
-            val buf = ByteArray(4096)
+            val buf = udpBuf.get()!!
             val reply = DatagramPacket(buf, buf.size)
             socket.receive(reply)
-            val payload = buf.copyOf(reply.length)
+            var payload = buf.copyOf(reply.length)
+            if (payload.size > MAX_UDP_DNS_REPLY && payload.size >= 4) {
+                // Too big for the TUN MTU: standard DNS truncation —
+                // set TC bit and cut, so the client retries over TCP
+                // instead of receiving a silently dropped/corrupt reply.
+                payload = payload.copyOf(MAX_UDP_DNS_REPLY)
+                payload[2] = (payload[2].toInt() or 0x02).toByte()
+            }
             writeTun(output, fd, PacketEngine.udpReply(p, payload))
         } catch (e: Exception) {
             // Server unreachable / timeout: app retries as it would
@@ -621,15 +717,32 @@ class ThreadVpnService : VpnService() {
     // DNS never reaches here (system UID bypasses the TUN).
 
     private class TcpDnsConn(
-        val template: PacketEngine.Parsed,
-        val output: FileOutputStream,
-        val fd: ParcelFileDescriptor,
-        @Volatile var clientSeqNext: Long,
+        @Volatile var template: PacketEngine.Parsed,
+        @Volatile var output: FileOutputStream,
+        @Volatile var fd: ParcelFileDescriptor,
+        clientSeqNext: Long,
         @Volatile var serverSeqNext: Long
     ) {
         @Volatile var socket: Socket? = null
         @Volatile var closed = false
+        // In-order reassembly of the client byte stream; expected =
+        // next client seq wanted (the ACK we send). The old proxy
+        // forwarded out-of-order segments as if contiguous.
+        val reorder = PacketEngine.TcpReorderBuffer(clientSeqNext)
         val pending = ArrayList<ByteArray>()
+        var pendingBytes = 0
+        @Volatile var finReceived = false
+        @Volatile var clientIsn: Long = -1
+        @Volatile var serverIsn: Long = -1
+        @Volatile var queuedBytes = 0
+        @Volatile var finAcked = false
+        // Server-to-client reliability: segments sent but not yet
+        // ACKed by the client, for retransmission on duplicate ACK
+        // or timeout. Bounded; DNS answers are small.
+        val unacked = ArrayList<Pair<Long, ByteArray>>() // seq -> bytes
+        @Volatile var clientAcked: Long = serverSeqNext
+        @Volatile var dupAcks = 0
+        @Volatile var lastSentAt = 0L
         // Serializes upstream writes so DNS bytes can never reorder.
         val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "st-dns-w").apply { isDaemon = true }
@@ -643,12 +756,22 @@ class ThreadVpnService : VpnService() {
             return
         }
         if (p.isSyn && !p.isAck) {
-            val existing = tcpDns[key]
+            var existing = tcpDns[key]
+            if (existing != null && existing.clientIsn != p.tcpSeq) {
+                // Port reuse with a new ISN: the old conn is dead;
+                // close it so the new connection can proceed.
+                tcpDns.remove(key, existing)
+                closeTcpDns(existing)
+                existing = null
+            }
             if (existing != null) {
-                // SYN retransmit: resend SYN-ACK if already connected.
+                // SYN retransmit: refresh the TUN binding (the TUN may
+                // have been rebuilt since) and resend SYN-ACK.
+                existing.template = p; existing.output = output; existing.fd = fd
                 if (existing.socket != null) {
                     writeTun(output, fd, PacketEngine.tcpSegment(
-                        p, existing.serverSeqNext - 1, existing.clientSeqNext,
+                        p, existing.serverIsn,
+                        existing.reorder.expected,
                         PacketEngine.FLAG_SYN or PacketEngine.FLAG_ACK, ByteArray(0)))
                 }
                 return
@@ -657,12 +780,21 @@ class ThreadVpnService : VpnService() {
                 writeTun(output, fd, PacketEngine.tcpRst(p))
                 return
             }
-            val isn = (System.nanoTime() and 0x7FFFFFFFL)
+            val isn = java.security.SecureRandom().nextInt().toLong() and 0xFFFFFFFFL
             val conn = TcpDnsConn(p, output, fd,
                 clientSeqNext = (p.tcpSeq + 1) and 0xFFFFFFFFL,
                 serverSeqNext = (isn + 1) and 0xFFFFFFFFL)
+            conn.clientIsn = p.tcpSeq
+            conn.serverIsn = isn
             tcpDns[key] = conn
-            dnsExecutor.execute { connectTcpDns(key, conn, isn) }
+            runCatching { dnsExecutor.execute { connectTcpDns(key, conn, isn) } }
+                .onFailure {
+                    // Executor saturated: fail fast with RST instead of
+                    // leaving a zombie conn occupying a slot forever.
+                    tcpDns.remove(key, conn)
+                    writeTun(output, fd, PacketEngine.tcpRst(p))
+                    closeTcpDns(conn)
+                }
             return
         }
         val conn = tcpDns[key]
@@ -670,33 +802,112 @@ class ThreadVpnService : VpnService() {
             if (replyAllowed()) writeTun(output, fd, PacketEngine.tcpRst(p))
             return
         }
+        // TUN may have been rebuilt (foreground switch) since this
+        // connection opened: replies must go to the live TUN, not
+        // the stale fd captured at SYN time.
+        conn.template = p; conn.output = output; conn.fd = fd
+
+        // Client ACK of server data: advance the unacked window;
+        // repeated duplicate ACKs trigger fast retransmit.
+        if (p.isAck) onClientAck(conn, p.tcpAck)
+
         if (p.payload.isNotEmpty()) {
-            // Trim retransmitted overlap; only new bytes go upstream.
-            val start = p.tcpSeq
-            val expected = conn.clientSeqNext
-            val skip = seqDiff(expected, start) // bytes already seen
-            if (skip < p.payload.size) {
-                val fresh = if (skip > 0) p.payload.copyOfRange(skip, p.payload.size)
-                else p.payload
-                conn.clientSeqNext = (expected + fresh.size) and 0xFFFFFFFFL
-                synchronized(conn) {
+            val deliverable = synchronized(conn) {
+                conn.reorder.offer(p.tcpSeq, p.payload)
+            }
+            if (deliverable == null) {
+                // Reorder bound exceeded: reset rather than grow.
+                tcpDns.remove(key)
+                writeTun(output, fd, PacketEngine.tcpRst(p))
+                closeTcpDns(conn)
+                return
+            }
+            if (deliverable.isNotEmpty()) {
+                val overflow = synchronized(conn) {
                     val s = conn.socket
-                    if (s == null) conn.pending.add(fresh)
-                    else conn.writer.execute {
-                        runCatching { s.getOutputStream().write(fresh); s.getOutputStream().flush() }
+                    if (s == null) {
+                        if (conn.pendingBytes + deliverable.size > MAX_TCP_PENDING) true
+                        else {
+                            conn.pending.add(deliverable)
+                            conn.pendingBytes += deliverable.size
+                            false
+                        }
+                    } else if (conn.queuedBytes + deliverable.size > MAX_TCP_PENDING) {
+                        true // upstream too slow: reset, do not buffer forever
+                    } else {
+                        conn.queuedBytes += deliverable.size
+                        val queued = deliverable.size
+                        val submitted = runCatching { conn.writer.execute {
+                            synchronized(conn) { conn.queuedBytes -= queued }
+                            val ok = runCatching {
+                                s.getOutputStream().write(deliverable)
+                                s.getOutputStream().flush()
+                            }.isSuccess
+                            if (!ok && !conn.closed) {
+                                tcpDns.remove(key, conn)
+                                writeTun(conn.output, conn.fd,
+                                    PacketEngine.tcpRst(conn.template))
+                                closeTcpDns(conn)
+                            }
+                        } }
+                        submitted.isFailure
                     }
+                }
+                if (overflow) {
+                    tcpDns.remove(key, conn)
+                    writeTun(output, fd, PacketEngine.tcpRst(p))
+                    closeTcpDns(conn)
+                    return
                 }
             }
             writeTun(output, fd, PacketEngine.tcpSegment(
-                p, conn.serverSeqNext, conn.clientSeqNext,
+                p, conn.serverSeqNext, conn.reorder.expected,
                 PacketEngine.FLAG_ACK, ByteArray(0)))
         }
-        if (p.isFin) {
-            conn.clientSeqNext = (conn.clientSeqNext + 1) and 0xFFFFFFFFL
-            writeTun(output, fd, PacketEngine.tcpSegment(
-                p, conn.serverSeqNext, conn.clientSeqNext,
-                PacketEngine.FLAG_ACK, ByteArray(0)))
-            runCatching { conn.socket?.shutdownOutput() }
+        if (p.isFin && !conn.finReceived) {
+            // FIN consumes one sequence number, once only: a
+            // retransmitted FIN must not advance the ACK again.
+            val finSeq = (p.tcpSeq + p.payload.size) and 0xFFFFFFFFL
+            if (seqDiff(finSeq, conn.reorder.expected) <= 0) {
+                conn.finReceived = true
+                writeTun(output, fd, PacketEngine.tcpSegment(
+                    p, conn.serverSeqNext,
+                    (conn.reorder.expected + 1) and 0xFFFFFFFFL,
+                    PacketEngine.FLAG_ACK, ByteArray(0)))
+                synchronized(conn) {
+                    // If upstream is not connected yet, connectTcpDns
+                    // half-closes after flushing pending bytes.
+                    runCatching { conn.socket?.shutdownOutput() }
+                }
+            }
+        }
+    }
+
+    /** Track client ACKs; 3 duplicate ACKs retransmit oldest unacked. */
+    private fun onClientAck(conn: TcpDnsConn, ack: Long) {
+        var retransmit: Pair<Long, ByteArray>? = null
+        synchronized(conn) {
+            val advanced = seqDiff(ack, conn.clientAcked)
+            if (advanced > 0 && seqDiff(conn.serverSeqNext, ack) >= 0) {
+                conn.clientAcked = ack
+                conn.dupAcks = 0
+                val it = conn.unacked.iterator()
+                while (it.hasNext()) {
+                    val (seq, data) = it.next()
+                    if (seqDiff(ack, (seq + data.size) and 0xFFFFFFFFL) >= 0) it.remove()
+                }
+            } else if (advanced == 0 && conn.unacked.isNotEmpty()) {
+                if (++conn.dupAcks >= 3) {
+                    conn.dupAcks = 0
+                    retransmit = conn.unacked.firstOrNull()
+                }
+            }
+        }
+        retransmit?.let { (seq, data) ->
+            writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+                conn.template, seq, conn.reorder.expected,
+                PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK, data))
+            conn.lastSentAt = System.currentTimeMillis()
         }
     }
 
@@ -709,39 +920,77 @@ class ThreadVpnService : VpnService() {
 
     private fun connectTcpDns(key: String, conn: TcpDnsConn, isn: Long) {
         val p = conn.template
+        var socket: Socket? = null
         try {
-            val socket = Socket()
-            if (!protect(socket)) throw IllegalStateException("protect failed")
-            socket.soTimeout = TCP_DNS_TIMEOUT_MS
-            socket.tcpNoDelay = true
-            socket.connect(
+            socket = Socket()
+            if (!protect(socket!!)) throw IllegalStateException("protect failed")
+            socket!!.tcpNoDelay = true
+            socket!!.connect(
                 InetSocketAddress(InetAddress.getByAddress(p.dst), p.dstPort),
                 DNS_TIMEOUT_MS
             )
             synchronized(conn) {
+                if (conn.closed) {
+                    runCatching { socket.close() }
+                    return
+                }
                 conn.socket = socket
-                for (chunk in conn.pending) socket.getOutputStream().write(chunk)
+                for (chunk in conn.pending) socket!!.getOutputStream().write(chunk)
                 conn.pending.clear()
-                socket.getOutputStream().flush()
+                conn.pendingBytes = 0
+                socket!!.getOutputStream().flush()
+                // FIN arrived before connect finished: half-close now
+                // that pending bytes are flushed (was silently lost).
+                if (conn.finReceived) runCatching { socket!!.shutdownOutput() }
             }
             writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
-                p, isn, conn.clientSeqNext,
+                conn.template, isn, conn.reorder.expected,
                 PacketEngine.FLAG_SYN or PacketEngine.FLAG_ACK, ByteArray(0)))
             thread(isDaemon = true, name = "st-dns-tcp") {
                 val buf = ByteArray(4096)
+                var lastActivity = System.currentTimeMillis()
                 try {
+                    socket!!.soTimeout = 1000
                     while (!conn.closed) {
-                        val n = socket.getInputStream().read(buf)
+                        val n = try {
+                            socket!!.getInputStream().read(buf)
+                        } catch (e: java.net.SocketTimeoutException) {
+                            // Retransmit oldest unacked segment if the
+                            // client has not ACKed for a while (TUN
+                            // packet loss); give up after idle timeout.
+                            val now = System.currentTimeMillis()
+                            if (now - lastActivity > TCP_DNS_TIMEOUT_MS) break
+                            val oldest = synchronized(conn) { conn.unacked.firstOrNull() }
+                            if (oldest != null && now - conn.lastSentAt > 1000) {
+                                writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
+                                    conn.template, oldest.first, conn.reorder.expected,
+                                    PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK,
+                                    oldest.second))
+                                conn.lastSentAt = now
+                            }
+                            continue
+                        }
                         if (n < 0) break
+                        lastActivity = System.currentTimeMillis()
                         var off = 0
                         while (off < n) {
                             val len = minOf(1200, n - off)
                             val chunk = buf.copyOfRange(off, off + len)
+                            val seq = conn.serverSeqNext
+                            synchronized(conn) {
+                                conn.unacked.add(seq to chunk)
+                                // Bound memory: drop tracking (not data)
+                                // beyond the cap; client ACKs still work.
+                                while (conn.unacked.size > MAX_UNACKED_SEGS) {
+                                    conn.unacked.removeAt(0)
+                                }
+                            }
                             writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
-                                p, conn.serverSeqNext, conn.clientSeqNext,
+                                conn.template, seq, conn.reorder.expected,
                                 PacketEngine.FLAG_PSH or PacketEngine.FLAG_ACK, chunk))
                             conn.serverSeqNext =
                                 (conn.serverSeqNext + len) and 0xFFFFFFFFL
+                            conn.lastSentAt = System.currentTimeMillis()
                             off += len
                         }
                     }
@@ -750,18 +999,21 @@ class ThreadVpnService : VpnService() {
                 } finally {
                     if (!conn.closed) {
                         writeTun(conn.output, conn.fd, PacketEngine.tcpSegment(
-                            p, conn.serverSeqNext, conn.clientSeqNext,
+                            conn.template, conn.serverSeqNext, conn.reorder.expected,
                             PacketEngine.FLAG_FIN or PacketEngine.FLAG_ACK, ByteArray(0)))
                         conn.serverSeqNext =
                             (conn.serverSeqNext + 1) and 0xFFFFFFFFL
                     }
-                    tcpDns.remove(key)
+                    tcpDns.remove(key, conn)
                     closeTcpDns(conn)
                 }
             }
         } catch (e: Exception) {
-            tcpDns.remove(key)
-            writeTun(conn.output, conn.fd, PacketEngine.tcpRst(p))
+            runCatching { socket?.close() }
+            tcpDns.remove(key, conn)
+            if (!conn.closed) {
+                writeTun(conn.output, conn.fd, PacketEngine.tcpRst(conn.template))
+            }
             closeTcpDns(conn)
         }
     }
@@ -842,17 +1094,22 @@ class ThreadVpnService : VpnService() {
         private const val CHANNEL = "guard"
         private const val NOTIF_ID = 1
         private const val POLL_MS = 1000L
+        private const val POLL_MS_SCREEN_OFF = 5000L
         private const val SEED_WINDOW_MS = 300_000L
         private const val EVENT_OVERLAP_MS = 5_000L
         private const val CANDIDATES_TTL_MS = 300_000L
         private const val DNS_TIMEOUT_MS = 5_000
         private const val TCP_DNS_TIMEOUT_MS = 30_000
         private const val MAX_TCP_DNS = 32
+        private const val MAX_TCP_PENDING = 64 * 1024
+        private const val MAX_UNACKED_SEGS = 64
+        private const val MAX_UDP_DNS_REPLY = 1400
         private const val MAX_REPLIES_PER_SEC = 200
         private const val RESTART_REQ = 42
         private const val WATCHDOG_REQ = 45
         private const val WATCHDOG_MS = 5 * 60_000L
-        private const val HEARTBEAT_MS = 5_000L
+        private const val HEARTBEAT_MS = 15_000L
+        private const val USAGE_FAIL_GRACE_MS = 10_000L
 
         /**
          * True only while this process's guard service is actually

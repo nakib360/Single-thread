@@ -142,5 +142,30 @@ fun main() {
         check(PacketEngine.classify(p) == PacketEngine.Kind.DROP, "ICMP dropped")
     }
 
+    // TCP reorder buffer: out-of-order, retransmit, overlap, wrap.
+    run {
+        val b = PacketEngine.TcpReorderBuffer(1001)
+        check(b.offer(1006, byteArrayOf(6, 7, 8))!!.isEmpty(), "ooo segment held")
+        check(b.expected == 1001L, "ack stays at gap")
+        val out = b.offer(1001, byteArrayOf(1, 2, 3, 4, 5))!!
+        check(out.contentEquals(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)), "gap fill drains held")
+        check(b.expected == 1009L, "ack advances past held")
+        check(b.offer(1001, byteArrayOf(1, 2, 3))!!.isEmpty(), "pure retransmit dropped")
+        val partial = b.offer(1007, byteArrayOf(7, 8, 9, 10))!!
+        check(partial.contentEquals(byteArrayOf(9, 10)), "overlap trimmed")
+        val wrap = PacketEngine.TcpReorderBuffer(0xFFFFFFFEL)
+        val w = wrap.offer(0xFFFFFFFEL, byteArrayOf(1, 2, 3, 4))!!
+        check(w.size == 4 && wrap.expected == 2L, "sequence wrap")
+        val small = PacketEngine.TcpReorderBuffer(100, maxBuffered = 4)
+        check(small.offer(200, ByteArray(8)) == null, "buffer bound resets")
+        // Malformed variants rejected, never crash.
+        check(PacketEngine.parse(ByteArray(60) { 0xFF.toByte() }, 60) == null, "garbage rejected")
+        val trunc = ip4(6, app, dns, tcp(1, 53, 1, 0, PacketEngine.FLAG_SYN, ByteArray(0)))
+        check(PacketEngine.parse(trunc, 30) == null, "truncated TCP rejected")
+        val badUdp = ip4(17, app, dns, udp(1, 53, byteArrayOf(1)))
+        PacketEngine.put16(badUdp, 24, 9999) // UDP length beyond packet
+        check(PacketEngine.parse(badUdp, badUdp.size) == null, "bad UDP length rejected")
+    }
+
     println("ALL PACKET ENGINE TESTS PASSED")
 }

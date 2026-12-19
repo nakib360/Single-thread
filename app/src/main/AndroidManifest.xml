@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nakib.singlethread"
-    android:versionCode="115" android:versionName="1.1.5">
+    android:versionCode="116" android:versionName="1.1.6">
 
     <!-- Foreground service so the guard survives in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

@@ -96,7 +96,8 @@ class MainActivity : Activity() {
     private fun guardAlive(): Boolean {
         if (ThreadVpnService.alive) return true
         val hb = Prefs.heartbeat(this)
-        return hb > 0L && System.currentTimeMillis() - hb < 12_000L
+        val age = System.currentTimeMillis() - hb
+        return hb > 0L && age in 0..20_000L
     }
 
     private fun maybeRevive() {
@@ -241,6 +242,18 @@ class MainActivity : Activity() {
         statusSub = bodyText("").apply { setPadding(dp(22), dp(4), 0, dp(14)) }
         statusCard.addView(statusSub)
         toggleBtn = pillButton("", filled = true) { onToggle() }.apply {
+            // Long-press always turns the guard fully OFF, even in
+            // the dead-but-enabled state where tap means restart —
+            // otherwise a revoked consent left no way to stop the
+            // revive attempts.
+            setOnLongClickListener {
+                if (Prefs.enabled(this@MainActivity)) {
+                    Prefs.setEnabled(this@MainActivity, false)
+                    ThreadVpnService.stop(this@MainActivity)
+                    refreshStatus()
+                    true
+                } else false
+            }
             layoutParams = LinearLayout.LayoutParams(-1, dp(52))
             textSize = 16f
         }
@@ -370,7 +383,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.5"
+            text = "Single Thread · 1.1.6"
             textSize = 12f
             setTextColor(muted)
             gravity = Gravity.CENTER

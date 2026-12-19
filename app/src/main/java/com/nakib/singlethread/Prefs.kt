@@ -9,7 +9,7 @@ object Prefs {
 
     fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
     fun setEnabled(ctx: Context, v: Boolean) =
-        prefs(ctx).edit().putBoolean("enabled", v).apply()
+        prefs(ctx).edit().putBoolean("enabled", v).commit()
 
     /**
      * Liveness heartbeat written by the guard service every few
@@ -47,7 +47,7 @@ object Prefs {
     fun setWhitelisted(ctx: Context, pkg: String, on: Boolean) {
         val cur = whitelist(ctx).toMutableSet()
         if (on) cur.add(pkg) else cur.remove(pkg)
-        prefs(ctx).edit().putStringSet("whitelist", cur).apply()
+        prefs(ctx).edit().putStringSet("whitelist", cur).commit()
     }
 
     fun bangla(ctx: Context): Boolean = prefs(ctx).getBoolean("bangla", true)
