@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 108 108">
+  <rect width="108" height="108" rx="24" fill="#16213E"/>
+  <!-- one bright green line leaves from behind the shield (drawn first) -->
+  <path d="M54,54 L92,54" fill="none" stroke="#2EE6A8" stroke-width="4.5" stroke-linecap="round"/>
+  <!-- three grey lines converge into the shield -->
+  <path d="M16,32 C30,32 36,40 42,46" fill="none" stroke="#8A94A0" stroke-width="4" stroke-linecap="round"/>
+  <path d="M16,54 L40,54" fill="none" stroke="#8A94A0" stroke-width="4" stroke-linecap="round"/>
+  <path d="M16,76 C30,76 36,68 42,62" fill="none" stroke="#8A94A0" stroke-width="4" stroke-linecap="round"/>
+  <!-- solid teal shield -->
+  <path d="M38,40.5 Q54,35.6 70,40.5 L70,53.1 Q70,67.5 54,76.5 Q38,67.5 38,53.1 Z" fill="#14C8A0"/>
+</svg>
