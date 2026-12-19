@@ -261,5 +261,72 @@ fun main() {
         check(accepted.get() > 1500, "most concurrent writes accepted")
     }
 
+
+    // Foreground state machine (1.1.8 field bug): Home produces ONE
+    // launcher resumed event; the old code required two distinct
+    // launcher events, so the previous app stayed online on the
+    // home screen forever, and Quickstep (recents) showed online.
+    run {
+        val t = ForegroundTracker()
+        // WhatsApp in front.
+        t.onEvent(ForegroundTracker.Surface.APP, "com.whatsapp", 10_000)
+        t.evaluate(10_500)
+        check(t.foreground == "com.whatsapp", "app resumed is foreground")
+        // Home pressed: one launcher event. Within grace the app
+        // is still shown (switching through launcher), after the
+        // grace nobody is foreground even with no further events.
+        t.onEvent(ForegroundTracker.Surface.HOME, "com.oppo.launcher", 11_000)
+        t.evaluate(11_500)
+        check(t.foreground == "com.whatsapp", "home grace keeps previous app briefly")
+        t.evaluate(12_100)
+        check(t.foreground == null, "single home event clears foreground after grace")
+        // Overlap replay of the same events must not resurrect it.
+        t.onEvent(ForegroundTracker.Surface.APP, "com.whatsapp", 10_000)
+        t.onEvent(ForegroundTracker.Surface.HOME, "com.oppo.launcher", 11_000)
+        t.evaluate(13_000)
+        check(t.foreground == null, "replayed overlap events do not resurrect app")
+    }
+    run {
+        // Recents (Quickstep): never foreground, previous app
+        // clears after grace; picking an app cancels the clear.
+        val t = ForegroundTracker()
+        t.onEvent(ForegroundTracker.Surface.APP, "com.whatsapp", 0)
+        t.onEvent(ForegroundTracker.Surface.HOME, "com.android.quickstep", 2_000)
+        t.evaluate(2_500)
+        check(t.foreground == "com.whatsapp", "quickstep never becomes foreground")
+        t.onEvent(ForegroundTracker.Surface.APP, "com.android.chrome", 2_800)
+        t.evaluate(5_000)
+        check(t.foreground == "com.android.chrome", "app picked from recents cancels home clear")
+        // Back to recents and stay there: nobody online.
+        t.onEvent(ForegroundTracker.Surface.HOME, "com.android.quickstep", 6_000)
+        t.evaluate(7_200)
+        check(t.foreground == null, "staying in recents clears foreground")
+    }
+    run {
+        // App switch is immediate; transient dialog and screen
+        // off behave as before.
+        val t = ForegroundTracker()
+        t.onEvent(ForegroundTracker.Surface.APP, "com.whatsapp", 0)
+        t.onEvent(ForegroundTracker.Surface.APP, "org.telegram.messenger", 1_000)
+        t.evaluate(1_100)
+        check(t.foreground == "org.telegram.messenger", "app switch immediate")
+        t.onEvent(ForegroundTracker.Surface.TRANSIENT,
+            "com.android.permissioncontroller", 2_000)
+        t.evaluate(3_000)
+        check(t.foreground == "org.telegram.messenger", "transient dialog keeps foreground")
+        t.onEvent(ForegroundTracker.Surface.SCREEN_OFF, null, 4_000)
+        t.evaluate(4_100)
+        check(t.foreground == null, "screen off clears foreground")
+        // Seed fallback only when no events were ever seen.
+        val t2 = ForegroundTracker()
+        t2.seed("com.whatsapp")
+        check(t2.foreground == "com.whatsapp", "seed applies with no events")
+        val t3 = ForegroundTracker()
+        t3.onEvent(ForegroundTracker.Surface.HOME, "com.oppo.launcher", 0)
+        t3.evaluate(2_000)
+        t3.seed("com.whatsapp")
+        check(t3.foreground == null, "seed does not override home state")
+    }
+
     println("ALL PACKET ENGINE TESTS PASSED")
 }

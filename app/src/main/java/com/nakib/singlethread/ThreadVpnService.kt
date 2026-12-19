@@ -70,9 +70,13 @@ class ThreadVpnService : VpnService() {
     private var candidates: List<String> = emptyList()
     private var candidatesAt = 0L
     private var blockedNow: List<String>? = null
-    private var foreground: String? = null
-    private var launcherPkg: String? = null
-    private var launcherStreak = 0
+    // Foreground state machine (see ForegroundTracker): home /
+    // launcher / recents never become foreground and clear the
+    // previous app after a short grace, instead of the old
+    // two-launcher-events rule that Home never satisfied.
+    private val tracker = ForegroundTracker()
+    private val foreground: String? get() = tracker.foreground
+    private var homePackages: Set<String>? = null
     private var eventWatermark = 0L
     private val usageEvent = UsageEvents.Event()
     private var usageAccessOk = true
@@ -81,7 +85,6 @@ class ThreadVpnService : VpnService() {
     private var lastDecisionWhitelist: Set<String>? = null
     private var lastDecisionCandidates: List<String>? = null
     private var lastDecisionBlocked: List<String>? = null
-    private var lastLauncherEventAt = 0L
     private var establishFailed = false
 
     // Pinned notification shows only allowed app names; repost only
@@ -421,6 +424,7 @@ class ThreadVpnService : VpnService() {
         // Seed once from the last 5 minutes (service start / restart),
         // then only scan new events with a small overlap. Scanning a
         // long window every poll would churn CPU on a 2 GB phone.
+        // The tracker deduplicates the overlap replay.
         val from = if (eventWatermark == 0L) now - SEED_WINDOW_MS
         else maxOf(eventWatermark - EVENT_OVERLAP_MS, now - SEED_WINDOW_MS)
         val events = runCatching { usm.queryEvents(from, now) }.getOrNull()
@@ -432,77 +436,55 @@ class ThreadVpnService : VpnService() {
             // (Usage access fully revoked is handled in tick() as
             // fail-open, unchanged.)
             if (usageFailSince == 0L) usageFailSince = now
-            if (now - usageFailSince > USAGE_FAIL_GRACE_MS) foreground = null
+            if (now - usageFailSince > USAGE_FAIL_GRACE_MS) tracker.clear()
             return
         }
         usageFailSince = 0L
         val event = usageEvent
-        var latest: String? = null
-        var latestTime = 0L
-        var screenOffAt = 0L
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    if (event.timeStamp >= latestTime &&
-                        !isTransientPackage(event.packageName)
-                    ) {
-                        latest = event.packageName
-                        latestTime = event.timeStamp
-                    }
-                }
+                UsageEvents.Event.ACTIVITY_RESUMED -> tracker.onEvent(
+                    classify(event.packageName), event.packageName, event.timeStamp)
                 // Screen off / lock: nobody is foreground; the last
                 // app must not keep syncing all night.
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-                UsageEvents.Event.KEYGUARD_SHOWN -> {
-                    if (event.timeStamp > screenOffAt) screenOffAt = event.timeStamp
-                }
+                UsageEvents.Event.KEYGUARD_SHOWN -> tracker.onEvent(
+                    ForegroundTracker.Surface.SCREEN_OFF, null, event.timeStamp)
             }
         }
         val wasSeed = eventWatermark == 0L
         eventWatermark = now
-        if (screenOffAt > latestTime && screenOffAt > 0L) {
-            foreground = null
-            launcherStreak = 0
-            return
-        }
-        if (latest == null) {
-            if (wasSeed && foreground == null) seedForegroundFromStats(usm, now)
-            return // no change: previous foreground stands
-        }
-        if (launcherPkg == null) launcherPkg = resolveLauncher()
-        if (latest == launcherPkg) {
-            // Home screen: after a short grace (app switching passes
-            // through the launcher), nobody gets internet. Count
-            // distinct events only: the overlap window replays the
-            // same event on consecutive polls.
-            if (latestTime != lastLauncherEventAt) {
-                lastLauncherEventAt = latestTime
-                if (++launcherStreak >= 2) foreground = null
-            }
-        } else {
-            launcherStreak = 0
-            foreground = latest
-        }
+        // Time-based transition: home/recents grace expiry clears
+        // the previous app even though no new event arrives. This
+        // is the realtime home-screen fix: the old code waited for
+        // a second distinct launcher event that Home never sends.
+        tracker.evaluate(now)
+        if (wasSeed && !tracker.seenAny) seedForegroundFromStats(usm, now)
+    }
+
+    private fun classify(pkg: String?): ForegroundTracker.Surface = when {
+        pkg == null || pkg == packageName -> ForegroundTracker.Surface.TRANSIENT
+        isHomePackage(pkg) -> ForegroundTracker.Surface.HOME
+        isTransientPackage(pkg) -> ForegroundTracker.Surface.TRANSIENT
+        else -> ForegroundTracker.Surface.APP
     }
 
     /**
-     * Restart seed fallback: if no ACTIVITY_RESUMED event exists in
-     * the seed window (user has been in one app for >5 min), infer
+     * Restart seed fallback: if no relevant event exists in the
+     * seed window (user has been in one app for >5 min), infer
      * the foreground app from lastTimeVisible so the app in front
-     * is not blocked until the next switch.
+     * is not blocked until the next switch. Home/recents never seed.
      */
     private fun seedForegroundFromStats(usm: UsageStatsManager, now: Long) {
         runCatching {
             val stats = usm.queryUsageStats(
                 UsageStatsManager.INTERVAL_DAILY, now - 24 * 3600_000L, now)
             val best = stats
-                ?.filter { !isTransientPackage(it.packageName) }
+                ?.filter { classify(it.packageName) == ForegroundTracker.Surface.APP }
                 ?.maxByOrNull { it.lastTimeVisible }
             if (best != null && best.lastTimeVisible > 0L) {
-                if (launcherPkg == null) launcherPkg = resolveLauncher()
-                foreground = if (best.packageName == launcherPkg) null
-                else best.packageName
+                tracker.seed(best.packageName)
             }
         }
     }
@@ -517,9 +499,37 @@ class ThreadVpnService : VpnService() {
             pkg == "com.google.android.packageinstaller"
     }
 
-    private fun resolveLauncher(): String? {
+    /**
+     * Home screen, launcher and recents surfaces. The resolved
+     * home package alone is not enough: on ColorOS/Realme the
+     * recents UI is a separate component labelled "Quickstep"
+     * whose package is not the home activity's, and the old code
+     * treated it as a regular app and showed it online. Match
+     * every package that can handle HOME, known launcher/recents
+     * packages, any package naming itself quickstep/launcher,
+     * and the exact "Quickstep" label as a last resort.
+     */
+    private fun isHomePackage(pkg: String, checkLabel: Boolean = true): Boolean {
+        if (pkg in homePackages()) return true
+        if (pkg in KNOWN_HOME_PACKAGES) return true
+        val lower = pkg.lowercase()
+        if ("quickstep" in lower) return true
+        if (lower.endsWith(".launcher") || ".launcher." in lower) return true
+        return checkLabel && appLabel(pkg).equals("Quickstep", ignoreCase = true)
+    }
+
+    private fun homePackages(): Set<String> {
+        homePackages?.let { return it }
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return packageManager.resolveActivity(intent, 0)?.activityInfo?.packageName
+        val found = runCatching {
+            packageManager.queryIntentActivities(
+                intent, PackageManager.MATCH_ALL
+            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val resolved = runCatching {
+            packageManager.resolveActivity(intent, 0)?.activityInfo?.packageName
+        }.getOrNull()
+        return (found + listOfNotNull(resolved)).also { homePackages = it }
     }
 
     /**
@@ -544,8 +554,9 @@ class ThreadVpnService : VpnService() {
     private fun blockablePackages(): List<String> {
         val exempt = HashSet<String>()
         exempt.add(packageName)
-        launcherPkg?.let { exempt.add(it) }
-        resolveLauncher()?.let { exempt.add(it) }
+        // Launcher / home / recents (incl. Quickstep) never blocked.
+        exempt.addAll(homePackages())
+        exempt.addAll(KNOWN_HOME_PACKAGES)
         runCatching {
             getSystemService(TelecomManager::class.java)?.defaultDialerPackage
         }.getOrNull()?.let { exempt.add(it) }
@@ -553,7 +564,7 @@ class ThreadVpnService : VpnService() {
             .getOrNull()?.let { exempt.add(it) }
 
         return packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-            .filter { it.packageName !in exempt }
+            .filter { it.packageName !in exempt && !isHomePackage(it.packageName, checkLabel = false) }
             .filter { it.uid >= Process.FIRST_APPLICATION_UID }
             .filter { !isEssentialPackage(it.packageName) }
             .filter {
@@ -1136,6 +1147,25 @@ class ThreadVpnService : VpnService() {
          */
         @Volatile var alive = false
             private set
+
+        // Launcher / recents packages across OEMs. The recents
+        // component (Quickstep) is often a different package from
+        // the home activity, so resolving HOME alone misses it.
+        private val KNOWN_HOME_PACKAGES = setOf(
+            "com.android.quickstep",
+            "com.android.launcher3",
+            "com.google.android.apps.nexuslauncher",
+            "com.oppo.launcher",
+            "com.coloros.launcher",
+            "com.realme.launcher",
+            "com.oneplus.launcher",
+            "com.bbk.launcher2",
+            "com.miui.home",
+            "com.sec.android.app.launcher",
+            "com.huawei.android.launcher",
+            "com.transsion.hilauncher",
+            "com.motorola.launcher3"
+        )
 
         // System connectivity stack: never routed into the blackhole,
         // or network validation and Private DNS checks break. (The
