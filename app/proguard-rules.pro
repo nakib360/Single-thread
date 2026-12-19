@@ -1,0 +1,6 @@
+-keep class com.nakib.singlethread.MainActivity { *; }
+-keep class com.nakib.singlethread.ThreadVpnService { *; }
+-keep class com.nakib.singlethread.BootReceiver { *; }
+-keep class com.nakib.singlethread.RustCore { *; }
+-keepclassmembers class com.nakib.singlethread.RustCore { native <methods>; }
+-dontwarn org.jetbrains.annotations.**

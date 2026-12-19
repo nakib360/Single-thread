@@ -1,0 +1,8 @@
+.env.local
+*.keystore
+build/
+rust-core/target/
+rust-core/.cargo/
+app/src/main/jniLibs/
+*.apk
+*.idsig

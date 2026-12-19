@@ -1,0 +1,539 @@
+package com.nakib.singlethread
+
+import android.app.Activity
+import android.app.AppOpsManager
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * Production-style setup screen, built with plain views (no heavy UI
+ * libraries — 2 GB phone): grouped white cards on a soft background,
+ * one accent colour, 8dp spacing grid, thin Lucide-style icons.
+ */
+class MainActivity : Activity() {
+
+    private var bn = true
+    private lateinit var statusTitle: TextView
+    private lateinit var statusSub: TextView
+    private lateinit var statusDot: View
+    private lateinit var toggleBtn: Button
+    private lateinit var usageRow: LinearLayout
+    private lateinit var batteryRow: LinearLayout
+    private lateinit var whitelistList: LinearLayout
+    private var allApps: List<Pair<String, String>> = emptyList()
+    private var searchQuery = ""
+
+    private fun t(bangla: String, english: String) = if (bn) bangla else english
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private val ink = Color.parseColor("#10201C")
+    private val muted = Color.parseColor("#5A6B66")
+    private val accent = Color.parseColor("#0E7C66")
+    private val accentSoft = Color.parseColor("#E3F2EE")
+    private val warn = Color.parseColor("#B45309")
+    private val warnSoft = Color.parseColor("#FEF3C7")
+    private val line = Color.parseColor("#E4EAE7")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        bn = Prefs.bangla(this)
+        allApps = launchableApps()
+        buildUi()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::statusTitle.isInitialized) refreshStatus()
+    }
+
+    // ------------------------------------------------------------ building
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), line)
+        }
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(12)
+        }
+    }
+
+    private fun sectionTitle(text: String, iconRes: Int): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(iconRes)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+            })
+            addView(TextView(this@MainActivity).apply {
+                this.text = text
+                textSize = 15f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(ink)
+                setPadding(dp(8), 0, 0, 0)
+            })
+            setPadding(0, 0, 0, dp(10))
+        }
+
+    private fun bodyText(text: String, size: Float = 13.5f): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(muted)
+            setLineSpacing(0f, 1.25f)
+        }
+
+    private fun pillButton(text: String, filled: Boolean, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 14f
+            isAllCaps = false
+            stateListAnimator = null
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                if (filled) setColor(accent)
+                else {
+                    setColor(Color.WHITE)
+                    setStroke(dp(1), accent)
+                }
+            }
+            setTextColor(if (filled) Color.WHITE else accent)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { onClick() }
+        }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F5F8F7"))
+            setPadding(dp(16), dp(20), dp(16), dp(16))
+        }
+
+        // Header: shield mark + title + language pill.
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(16))
+        }
+        header.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(accentSoft)
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_shield)
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            })
+        })
+        header.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = "Single Thread"
+                textSize = 21f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(ink)
+            })
+            addView(bodyText(
+                t("একবারে শুধু সামনের অ্যাপ internet পাবে",
+                    "Only the foreground app gets internet"), 12.5f))
+        })
+        header.addView(pillButton(if (bn) "EN" else "বাংলা", filled = false) {
+            bn = !bn
+            Prefs.setBangla(this, bn)
+            buildUi()
+        })
+        root.addView(header)
+
+        // Status card.
+        val statusCard = card()
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(muted)
+            }
+        }
+        statusRow.addView(statusDot)
+        statusTitle = TextView(this).apply {
+            textSize = 17f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(ink)
+            setPadding(dp(10), 0, 0, 0)
+        }
+        statusRow.addView(statusTitle)
+        statusCard.addView(statusRow)
+        statusSub = bodyText("").apply { setPadding(dp(22), dp(4), 0, dp(14)) }
+        statusCard.addView(statusSub)
+        toggleBtn = pillButton("", filled = true) { onToggle() }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, dp(52))
+            textSize = 16f
+        }
+        statusCard.addView(toggleBtn)
+        root.addView(statusCard)
+
+        // Setup checklist card.
+        val setup = card()
+        setup.addView(sectionTitle(
+            t("সেটআপ", "Setup"), R.drawable.ic_check))
+        usageRow = checklistRow(
+            t("Usage access অনুমতি", "Usage access permission"),
+            t("কোন অ্যাপ সামনে আছে বুঝতে লাগবে",
+                "Needed to see which app is in front")
+        ) {
+            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }
+        setup.addView(usageRow)
+        setup.addView(divider())
+        batteryRow = checklistRow(
+            t("ব্যাটারি সীমা ছাড়", "Battery restriction exemption"),
+            t("ফোন যাতে পেছনে guard বন্ধ করে না দেয়",
+                "So the phone does not kill the guard in background")
+        ) { requestBatteryExemption() }
+        setup.addView(batteryRow)
+        setup.addView(divider())
+        setup.addView(checklistRow(
+            t("Always-on VPN + Auto-start", "Always-on VPN + Auto-start"),
+            t("Settings → Network → VPN → Single Thread → Always-on চালু করো। " +
+                "\"Block connections without VPN\" চালু কোরো না। Realme-তে " +
+                "Settings → Apps → Auto-start-এ Single Thread চালু রাখো।",
+                "Settings → Network → VPN → Single Thread → turn on Always-on. " +
+                "Do not enable \"Block connections without VPN\". On Realme, " +
+                "also allow Single Thread in Settings → Apps → Auto-start.")
+        ) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+            }.onFailure {
+                startActivity(Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")))
+            }
+        })
+        root.addView(setup)
+
+        // Whitelist card.
+        val white = card()
+        white.addView(sectionTitle(
+            t("ছাড়ের তালিকা", "Whitelist"), R.drawable.ic_list))
+        white.addView(bodyText(t(
+            "এরা সবসময় internet পাবে, সামনে না থাকলেও (যেমন WhatsApp)।",
+            "These always get internet, even in background (e.g. WhatsApp)."
+        )).apply { setPadding(0, 0, 0, dp(12)) })
+        white.addView(EditText(this).apply {
+            hint = t("অ্যাপ খুঁজো…", "Search apps…")
+            textSize = 14f
+            setTextColor(ink)
+            setHintTextColor(muted)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F0F4F2"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    searchQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                    renderWhitelist()
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        })
+        whitelistList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        white.addView(whitelistList)
+        root.addView(white)
+
+        // DNS note + version footer.
+        val dns = card()
+        dns.addView(sectionTitle("DNS", R.drawable.ic_globe))
+        dns.addView(bodyText(t(
+            "DNS-এ কোনো হাত দেওয়া হয় না — ফোনে যে DNS / Private DNS " +
+                "দেওয়া আছে (AdGuard, Cloudflare, অটোমেটিক, বন্ধ — যাই হোক), " +
+                "সেটাই চলবে। আটকানো অ্যাপের নিজের DNS-ও আটকানো হয় না।",
+            "DNS is never touched — whatever DNS / Private DNS the phone " +
+                "has (AdGuard, Cloudflare, Automatic, Off) keeps working. " +
+                "Even a blocked app's own DNS is never blocked."
+        )))
+        root.addView(dns)
+
+        root.addView(TextView(this).apply {
+            text = "Single Thread · 1.1.0"
+            textSize = 12f
+            setTextColor(muted)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(8))
+        })
+
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#F5F8F7"))
+            addView(root)
+        })
+        renderWhitelist()
+        refreshStatus()
+    }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(line)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply {
+            topMargin = dp(10)
+            bottomMargin = dp(10)
+        }
+    }
+
+    private fun checklistRow(
+        title: String, sub: String, onFix: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = title
+                textSize = 14.5f
+                setTextColor(ink)
+            })
+            addView(bodyText(sub, 12.5f))
+        }
+        row.addView(texts)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_alert)
+            tag = "state-icon"
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                leftMargin = dp(10)
+            }
+        })
+        row.setOnClickListener { onFix() }
+        return row
+    }
+
+    private fun setRowState(row: LinearLayout, ok: Boolean) {
+        val icon = row.findViewWithTag<ImageView>("state-icon") ?: return
+        icon.setImageResource(if (ok) R.drawable.ic_check else R.drawable.ic_alert)
+        icon.setColorFilter(if (ok) accent else warn)
+        row.alpha = if (ok) 0.75f else 1f
+    }
+
+    private fun renderWhitelist() {
+        if (!::whitelistList.isInitialized) return
+        whitelistList.removeAllViews()
+        val whitelist = Prefs.whitelist(this)
+        val shown = allApps.filter {
+            searchQuery.isEmpty() || it.first.lowercase().contains(searchQuery)
+        }.sortedWith(
+            compareByDescending<Pair<String, String>> { it.second in whitelist }
+                .thenBy { it.first.lowercase() }
+        )
+        if (shown.isEmpty()) {
+            whitelistList.addView(bodyText(
+                t("কোনো অ্যাপ পাওয়া যায়নি", "No app found")))
+            return
+        }
+        // Cap rendered rows (icons are bitmaps): whitelist first,
+        // search finds the rest. Keeps the setup screen light.
+        for ((label, pkg) in shown.take(80)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(7), 0, dp(7))
+            }
+            row.addView(ImageView(this).apply {
+                runCatching { setImageDrawable(packageManager.getApplicationIcon(pkg)) }
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            })
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 14.5f
+                setTextColor(ink)
+                setPadding(dp(12), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            row.addView(Switch(this).apply {
+                isChecked = pkg in whitelist
+                setOnCheckedChangeListener { _, on ->
+                    Prefs.setWhitelisted(this@MainActivity, pkg, on)
+                }
+            })
+            whitelistList.addView(row)
+        }
+        if (shown.size > 80) {
+            whitelistList.addView(bodyText(t(
+                "আরও ${shown.size - 80}টা অ্যাপ আছে — খুঁজে বের করো",
+                "${shown.size - 80} more apps — use search"
+            )).apply { setPadding(0, dp(8), 0, 0) })
+        }
+    }
+
+    // -------------------------------------------------------------- status
+
+    private fun launchableApps(): List<Pair<String, String>> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return packageManager.queryIntentActivities(intent, 0)
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+            .filter { it.second != packageName }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val ops = getSystemService(AppOpsManager::class.java) ?: return false
+        @Suppress("DEPRECATION")
+        val mode = ops.checkOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            android.os.Process.myUid(), packageName
+        )
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun batteryExempt(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun refreshStatus() {
+        val on = Prefs.enabled(this)
+        val usage = hasUsageAccess()
+        when {
+            on && !usage -> {
+                statusTitle.text = t("Guard থেমে আছে", "Guard paused")
+                statusSub.text = t(
+                    "Usage access অনুমতি দিলেই আবার চালু হবে। ততক্ষণ সব অ্যাপ internet পাচ্ছে।",
+                    "Grant Usage access to resume. Until then every app is online.")
+                setDot(warn)
+            }
+            on -> {
+                statusTitle.text = t("Guard চালু আছে", "Guard is ON")
+                statusSub.text = t(
+                    "শুধু সামনের অ্যাপ আর ছাড়ের তালিকা internet পাচ্ছে।",
+                    "Only the foreground app and whitelist are online.")
+                setDot(accent)
+            }
+            else -> {
+                statusTitle.text = t("Guard বন্ধ আছে", "Guard is OFF")
+                statusSub.text = t(
+                    "চালু করলে data অন করলেই sync-ঝড়ে ফোন freeze হবে না।",
+                    "Turn it on so turning data on won't freeze the phone.")
+                setDot(muted)
+            }
+        }
+        toggleBtn.text = if (on) t("বন্ধ করো", "Turn OFF") else t("চালু করো", "Turn ON")
+        if (::usageRow.isInitialized) setRowState(usageRow, usage)
+        if (::batteryRow.isInitialized) setRowState(batteryRow, batteryExempt())
+    }
+
+    private fun setDot(color: Int) {
+        statusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+    }
+
+    private fun requestBatteryExemption() {
+        if (batteryExempt()) {
+            Toast.makeText(this,
+                t("ইতিমধ্যে ছাড় দেওয়া আছে", "Already exempt"),
+                Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            startActivity(Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")))
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
+    }
+
+    private fun onToggle() {
+        if (Prefs.enabled(this)) {
+            Prefs.setEnabled(this, false)
+            ThreadVpnService.stop(this)
+            refreshStatus()
+            return
+        }
+        if (!hasUsageAccess()) {
+            Toast.makeText(
+                this,
+                t("আগে Usage access অনুমতি দাও",
+                    "Grant Usage access first"),
+                Toast.LENGTH_LONG
+            ).show()
+            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            return
+        }
+        val prepare = VpnService.prepare(this)
+        if (prepare != null) {
+            @Suppress("DEPRECATION")
+            startActivityForResult(prepare, REQ_VPN)
+        } else {
+            startGuard()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VPN && resultCode == RESULT_OK) startGuard()
+    }
+
+    private fun startGuard() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+        ThreadVpnService.start(this)
+        // Status flips once the service writes Prefs; refresh shortly.
+        toggleBtn.postDelayed({ refreshStatus() }, 400)
+        refreshStatus()
+    }
+
+    companion object {
+        private const val REQ_VPN = 7
+        private const val REQ_NOTIF = 8
+    }
+}

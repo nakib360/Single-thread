@@ -1,0 +1,15 @@
+[package]
+name = "singlethread-core"
+version = "1.1.0"
+edition = "2021"
+
+[lib]
+name = "singlethread_core"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
