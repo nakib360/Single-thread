@@ -1,9 +1,12 @@
 package com.nakib.singlethread
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -26,22 +29,65 @@ class BootReceiver : BroadcastReceiver() {
             if (Prefs.enabled(context) &&
                 VpnService.prepare(context) == null
             ) {
-                runCatching { ThreadVpnService.start(context) }
+                tryStart(context)
             }
             GuardJobService.schedulePeriodic(context)
             return
         }
+        GuardJobService.schedulePeriodic(context)
         if (!Prefs.enabled(context)) return
         if (ThreadVpnService.alive) return // already running: no redundant start
         // If VPN consent is still held (or Always-on VPN is set), we can
         // restart silently. Otherwise the user opens the app once.
         if (VpnService.prepare(context) == null) {
-            runCatching { ThreadVpnService.start(context) }
+            tryStart(context)
         }
-        GuardJobService.schedulePeriodic(context)
     }
 
     companion object {
         const val ACTION_RESURRECT = "com.nakib.singlethread.RESURRECT"
+        private const val RETRY_REQ = 46
+        private const val MAX_REVIVE_ATTEMPTS = 10
+
+        /**
+         * Start the guard, and if the start itself is refused
+         * (ForegroundServiceStartNotAllowedException on Android
+         * 12+ when this path is not treated as exempt, OEM
+         * background-start block, ...), do not silently give up
+         * until the user opens the app: schedule another exact
+         * resurrect alarm ~30 s out, bounded so a permanently
+         * blocked start cannot wake the phone forever. A
+         * successful start resets the counter.
+         */
+        fun tryStart(context: Context) {
+            val ok = runCatching { ThreadVpnService.start(context) }.isSuccess
+            if (ok) return
+            val attempts = Prefs.reviveAttempts(context) + 1
+            Prefs.setReviveAttempts(context, attempts)
+            if (attempts > MAX_REVIVE_ATTEMPTS) return
+            scheduleResurrectAlarm(context, 30_000L)
+        }
+
+        fun scheduleResurrectAlarm(context: Context, delayMs: Long) {
+            runCatching {
+                val am = context.getSystemService(AlarmManager::class.java)
+                    ?: return
+                val pending = PendingIntent.getBroadcast(
+                    context, RETRY_REQ,
+                    Intent(context, BootReceiver::class.java)
+                        .setAction(ACTION_RESURRECT),
+                    PendingIntent.FLAG_IMMUTABLE or
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val at = System.currentTimeMillis() + delayMs
+                if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP, at, pending)
+                } else {
+                    am.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP, at, pending)
+                }
+            }
+        }
     }
 }

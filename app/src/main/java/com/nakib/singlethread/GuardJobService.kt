@@ -29,7 +29,10 @@ class GuardJobService : JobService() {
         if (Prefs.enabled(this) && !ThreadVpnService.alive &&
             VpnService.prepare(this) == null
         ) {
-            runCatching { ThreadVpnService.start(this) }
+            // A job execution is not always an exempt FGS start on
+            // Android 12+; if refused, tryStart falls back to a
+            // bounded exact-alarm retry instead of giving up.
+            BootReceiver.tryStart(this)
         }
         return false // work is synchronous; nothing to finish later
     }
@@ -45,6 +48,11 @@ class GuardJobService : JobService() {
             runCatching {
                 val js = ctx.getSystemService(JobScheduler::class.java)
                     ?: return
+                // Re-scheduling the same periodic job replaces it and
+                // resets its 15-minute clock. This is called on every
+                // service start / app open, which could postpone the
+                // safety net indefinitely; keep the existing job.
+                if (js.getPendingJob(JOB_PERIODIC) != null) return
                 val info = JobInfo.Builder(
                     JOB_PERIODIC,
                     ComponentName(ctx, GuardJobService::class.java)

@@ -50,6 +50,17 @@ object Prefs {
         prefs(ctx).edit().putStringSet("whitelist", cur).commit()
     }
 
+    /**
+     * Consecutive failed background revive attempts, so a revive
+     * path that keeps being blocked (e.g. FGS start not allowed)
+     * retries a bounded number of times instead of waking the
+     * phone forever. Reset on every successful service start.
+     */
+    fun reviveAttempts(ctx: Context): Int =
+        prefs(ctx).getInt("revive_attempts", 0)
+    fun setReviveAttempts(ctx: Context, v: Int) =
+        prefs(ctx).edit().putInt("revive_attempts", v).commit()
+
     fun bangla(ctx: Context): Boolean = prefs(ctx).getBoolean("bangla", true)
     fun setBangla(ctx: Context, v: Boolean) =
         prefs(ctx).edit().putBoolean("bangla", v).apply()

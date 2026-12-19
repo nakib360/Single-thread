@@ -155,13 +155,18 @@ class ThreadVpnService : VpnService() {
             return START_NOT_STICKY
         }
         intentionalStop = false
+        Prefs.setReviveAttempts(this, 0)
         Prefs.setEnabled(this, true)
         alive = true
         Prefs.setHeartbeat(this, System.currentTimeMillis())
         runCatching { Prefs.setAlwaysOn(this, isAlwaysOn) }
         scheduleWatchdog()
         GuardJobService.schedulePeriodic(this)
-        startForegroundCompat(notification())
+        // A refused foreground promotion (OEM/notification state)
+        // must not crash the start: the watchdog/job revive paths
+        // remain armed and the next start retries promotion.
+        runCatching { startForegroundCompat(notification()) }
+            .onFailure { BootReceiver.scheduleResurrectAlarm(this, 30_000L) }
         if (!running) {
             running = true
             blockedNow = null
@@ -216,7 +221,7 @@ class ThreadVpnService : VpnService() {
     }
 
     /**
-     * Watchdog: while the guard runs, keep an exact alarm ~5 min in
+     * Watchdog: while the guard runs, keep an exact alarm ~1 min in
      * the future. AlarmManager lives in system_server, so it survives
      * the process being killed (even when onDestroy/onTaskRemoved
      * never run, e.g. OEM force-kill on "clear all"). When it fires
@@ -225,7 +230,7 @@ class ThreadVpnService : VpnService() {
      */
     private fun scheduleWatchdog() {
         val now = System.currentTimeMillis()
-        if (now - watchdogAt < 60_000L) return
+        if (now - watchdogAt < 20_000L) return
         watchdogAt = now
         scheduleExact(WATCHDOG_REQ, ACTION_WATCHDOG, WATCHDOG_MS)
     }
@@ -335,7 +340,10 @@ class ThreadVpnService : VpnService() {
             return
         }
         if (candidatesAt == 0L || now - candidatesAt > CANDIDATES_TTL_MS) {
-            candidates = blockablePackages()
+            // PackageManager failure keeps the previous list and
+            // retries after the TTL, not on every 0.5 s poll.
+            runCatching { blockablePackages() }
+                .onSuccess { candidates = it }
             candidatesAt = now
         }
         updateForeground(now)
@@ -674,7 +682,12 @@ class ThreadVpnService : VpnService() {
                     if (n == 0) continue
                     // Rust core parses, classifies and crafts any
                     // RST/ICMP reply; Kotlin only does socket I/O.
-                    val p = PacketEngine.process(buf, n) ?: continue
+                    // One malformed packet / handler failure must
+                    // never kill the drain thread (and with it the
+                    // guard): isolate each packet.
+                    val p = runCatching { PacketEngine.process(buf, n) }
+                        .getOrNull() ?: continue
+                    runCatching {
                     when (p.kind) {
                         PacketEngine.Kind.DNS_UDP ->
                             runCatching {
@@ -682,8 +695,12 @@ class ThreadVpnService : VpnService() {
                             } // saturated: drop query, client retries
                         PacketEngine.Kind.DNS_TCP -> handleTcpDns(p)
                         PacketEngine.Kind.TCP_RST, PacketEngine.Kind.UDP_ICMP ->
-                            if (replyAllowed()) p.reply?.let { writeTun(it) }
+                            {
+                                if (replyAllowed()) p.reply?.let { writeTun(it) }
+                                Unit
+                            }
                         PacketEngine.Kind.DROP -> Unit
+                    }
                     }
                 }
             } catch (e: Exception) {
@@ -1144,7 +1161,7 @@ class ThreadVpnService : VpnService() {
         private const val MAX_REPLIES_PER_SEC = 200
         private const val RESTART_REQ = 42
         private const val WATCHDOG_REQ = 45
-        private const val WATCHDOG_MS = 5 * 60_000L
+        private const val WATCHDOG_MS = 60_000L
         private const val HEARTBEAT_MS = 15_000L
         private const val USAGE_FAIL_GRACE_MS = 10_000L
 
