@@ -137,3 +137,66 @@ class ForegroundTracker(private val homeGraceMs: Long = HOME_GRACE_MS) {
         }
     }
 }
+
+/**
+ * App-switch race window (1.1.20 field bug): an app opened from
+ * the launcher/recents often fires its first network request
+ * before the next 0.5 s poll notices its ACTIVITY_RESUMED event,
+ * so the request hits the TUN, gets RST, and the app shows
+ * "not connected" even though it is foreground a moment later.
+ *
+ * Fix without touching steady-state behaviour or battery: for a
+ * short window around a switch (home/recents event, foreground
+ * change, or a blocked connection attempt), poll foreground
+ * every [FAST_POLL_MS] instead of 500 ms, and hold the RST/ICMP
+ * refusal for a blocked SYN/UDP packet briefly so the client's
+ * retransmit can go direct once the TUN is rebuilt without it.
+ * Outside the window everything is exactly as before: 500 ms
+ * poll, immediate RST. Blocked-attempt triggers are throttled
+ * so background retry spam cannot keep the fast poll alive.
+ *
+ * Pure and host-tested like the tracker. Thread-safe: blocked
+ * attempts arrive on the TUN drain thread, switch events on the
+ * main thread.
+ */
+class SwitchWindow {
+    @Volatile private var fastUntilMs: Long = 0L
+    private var lastAttemptMs: Long = Long.MIN_VALUE / 2
+
+    /** A switch is happening (home/recents at [atMs], or fg change). */
+    fun onSwitch(atMs: Long) {
+        val until = atMs + SWITCH_WINDOW_MS
+        if (until > fastUntilMs) fastUntilMs = until
+    }
+
+    fun isFast(nowMs: Long): Boolean = nowMs < fastUntilMs
+
+    /**
+     * A blocked app just tried to connect. Returns true when the
+     * caller should recheck the foreground immediately (throttled);
+     * also opens a short fast-poll window so a resumed event that
+     * UsageStats records a few hundred ms late is still caught
+     * before the client's retransmit.
+     */
+    @Synchronized
+    fun onBlockedAttempt(nowMs: Long): Boolean {
+        if (nowMs - lastAttemptMs < ATTEMPT_THROTTLE_MS) return false
+        lastAttemptMs = nowMs
+        val until = nowMs + ATTEMPT_WINDOW_MS
+        if (until > fastUntilMs) fastUntilMs = until
+        return true
+    }
+
+    companion object {
+        const val FAST_POLL_MS = 100L
+        const val SWITCH_WINDOW_MS = 3_000L
+        const val ATTEMPT_WINDOW_MS = 1_500L
+        const val ATTEMPT_THROTTLE_MS = 3_000L
+        // Long enough for an immediate recheck + a few fast polls
+        // to rebuild the TUN, short enough that a genuinely
+        // blocked app still fails fast (its SYN retransmit then
+        // re-enters the TUN and is refused there).
+        const val REPLY_HOLD_MS = 700L
+        const val MAX_HELD_REPLIES = 16
+    }
+}

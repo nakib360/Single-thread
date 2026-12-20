@@ -347,5 +347,27 @@ fun main() {
             "browser is not home surface")
     }
 
+    run {
+        // Switch window (1.1.20 race fix): fast polls only around
+        // a switch, blocked-attempt triggers throttled so
+        // background retry spam cannot keep fast polling alive.
+        val w = SwitchWindow()
+        check(!w.isFast(10_000), "steady state is not fast")
+        w.onSwitch(10_000)
+        check(w.isFast(10_100), "switch opens fast window")
+        check(w.isFast(12_999), "fast window lasts 3 s")
+        check(!w.isFast(13_000), "fast window expires")
+        // Overlap replay of an old home event must not reopen it.
+        w.onSwitch(10_000)
+        check(!w.isFast(13_100), "replayed old switch event does not extend")
+        // Blocked attempt triggers an immediate recheck + window.
+        check(w.onBlockedAttempt(20_000), "blocked attempt triggers recheck")
+        check(w.isFast(21_400), "attempt opens 1.5 s fast window")
+        check(!w.onBlockedAttempt(20_500), "attempt trigger throttled")
+        check(!w.onBlockedAttempt(22_900), "still throttled at 2.9 s")
+        check(w.onBlockedAttempt(23_000), "trigger allowed after 3 s throttle")
+        check(!w.isFast(24_600), "attempt window expires, steady state back")
+    }
+
     println("ALL PACKET ENGINE TESTS PASSED")
 }

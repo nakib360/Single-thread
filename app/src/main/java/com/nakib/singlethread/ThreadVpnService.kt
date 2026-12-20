@@ -69,7 +69,13 @@ class ThreadVpnService : VpnService() {
 
     private var candidates: List<String> = emptyList()
     private var candidatesAt = 0L
-    private var blockedNow: List<String>? = null
+    // Read on the drain thread too (held-reply check), hence volatile.
+    @Volatile private var blockedNow: List<String>? = null
+    // App-switch race window: fast foreground polls + brief RST
+    // hold around a switch only; steady state unchanged.
+    private val switchWindow = SwitchWindow()
+    private var fastChainActive = false
+    private val heldReplies = java.util.concurrent.atomic.AtomicInteger(0)
     // Foreground state machine (see ForegroundTracker): home /
     // launcher / recents never become foreground and clear the
     // previous app after a short grace, instead of the old
@@ -118,6 +124,39 @@ class ThreadVpnService : VpnService() {
             }.getOrNull() ?: true
             handler.postDelayed(this, if (interactive) POLL_MS else POLL_MS_SCREEN_OFF)
         }
+    }
+
+    /**
+     * Extra foreground checks during the switch window only.
+     * A separate single chain (guarded by [fastChainActive]) so it
+     * can never multiply the steady 500 ms poll chain; tick() is
+     * idempotent (decision cache, rebuild only on change), so
+     * overlapping with the regular poll is harmless.
+     */
+    private val fastTick = object : Runnable {
+        override fun run() {
+            val interactive = runCatching {
+                getSystemService(android.os.PowerManager::class.java)?.isInteractive
+            }.getOrNull() ?: true
+            if (!running || !interactive ||
+                !switchWindow.isFast(System.currentTimeMillis())
+            ) {
+                fastChainActive = false
+                return
+            }
+            runCatching { tick() }
+            if (running && switchWindow.isFast(System.currentTimeMillis())) {
+                handler.postDelayed(this, SwitchWindow.FAST_POLL_MS)
+            } else {
+                fastChainActive = false
+            }
+        }
+    }
+
+    private fun startFastChain() {
+        if (fastChainActive || !running) return
+        fastChainActive = true
+        handler.postDelayed(fastTick, SwitchWindow.FAST_POLL_MS)
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -289,6 +328,8 @@ class ThreadVpnService : VpnService() {
         alive = false
         running = false
         handler.removeCallbacks(poll)
+        handler.removeCallbacks(fastTick)
+        fastChainActive = false
         runCatching {
             getSystemService(ConnectivityManager::class.java)
                 ?.unregisterNetworkCallback(networkCallback)
@@ -311,6 +352,8 @@ class ThreadVpnService : VpnService() {
         GuardJobService.cancelAll(this)
         running = false
         handler.removeCallbacks(poll)
+        handler.removeCallbacks(fastTick)
+        fastChainActive = false
         runCatching {
             getSystemService(ConnectivityManager::class.java)
                 ?.unregisterNetworkCallback(networkCallback)
@@ -346,7 +389,15 @@ class ThreadVpnService : VpnService() {
                 .onSuccess { candidates = it }
             candidatesAt = now
         }
+        val fgBefore = foreground
         updateForeground(now)
+        if (foreground != fgBefore) {
+            // Just switched apps: keep checking fast for a few
+            // seconds so a rapid second switch (or the new app's
+            // first requests) is caught without the 500 ms wait.
+            switchWindow.onSwitch(now)
+            startFastChain()
+        }
         // Belt and braces: a home/launcher/recents surface must
         // never be the "online app" — not in the notification and
         // not in the blocking decision — even if an event ever
@@ -467,8 +518,18 @@ class ThreadVpnService : VpnService() {
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> tracker.onEvent(
-                    classify(event.packageName), event.packageName, event.timeStamp)
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    val surface = classify(event.packageName)
+                    if (surface == ForegroundTracker.Surface.HOME) {
+                        // Passing through launcher/recents: an app
+                        // is likely about to open. Open the switch
+                        // window from the event's own timestamp so
+                        // overlap replays cannot extend it forever.
+                        switchWindow.onSwitch(event.timeStamp)
+                        startFastChain()
+                    }
+                    tracker.onEvent(surface, event.packageName, event.timeStamp)
+                }
                 // Screen off / lock: nobody is foreground; the last
                 // app must not keep syncing all night.
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
@@ -695,10 +756,7 @@ class ThreadVpnService : VpnService() {
                             } // saturated: drop query, client retries
                         PacketEngine.Kind.DNS_TCP -> handleTcpDns(p)
                         PacketEngine.Kind.TCP_RST, PacketEngine.Kind.UDP_ICMP ->
-                            {
-                                if (replyAllowed()) p.reply?.let { writeTun(it) }
-                                Unit
-                            }
+                            refuseBlocked(p)
                         PacketEngine.Kind.DROP -> Unit
                     }
                     }
@@ -712,6 +770,60 @@ class ThreadVpnService : VpnService() {
                 if (running && tun === fd) tunDead = true
             }
         }
+    }
+
+    /**
+     * Refuse a blocked app's packet (TCP RST / UDP ICMP), with one
+     * switch-race exception: a fresh connection attempt (TCP SYN
+     * or a UDP packet) may belong to an app the user just opened
+     * whose resumed event the poll has not seen yet. Refusing it
+     * instantly is what made the just-opened app show
+     * "not connected". So during the switch window, recheck the
+     * foreground immediately and hold the refusal briefly: if
+     * the blocked set changes meanwhile (the app turned out to be
+     * foreground and the TUN was rebuilt without it), drop the
+     * refusal and the client's retransmit goes direct; if nothing
+     * changed, send the refusal as before, just
+     * [SwitchWindow.REPLY_HOLD_MS] later. Outside the window, and
+     * for non-SYN TCP packets, refusal is immediate exactly as
+     * before. Held replies are bounded so a spamming app cannot
+     * queue unbounded work on the main thread.
+     */
+    private fun refuseBlocked(p: PacketEngine.Parsed) {
+        val reply = p.reply ?: return
+        val freshAttempt = p.kind == PacketEngine.Kind.UDP_ICMP ||
+            (p.isSyn && !p.isAck)
+        val now = System.currentTimeMillis()
+        val trigger = freshAttempt && switchWindow.onBlockedAttempt(now)
+        if (!freshAttempt || !switchWindow.isFast(now) ||
+            heldReplies.get() >= SwitchWindow.MAX_HELD_REPLIES
+        ) {
+            if (replyAllowed()) writeTun(reply)
+            return
+        }
+        if (trigger) {
+            // Immediate foreground recheck on the main thread,
+            // then fast polls for the rest of the window.
+            handler.post {
+                if (running) {
+                    runCatching { tick() }
+                    startFastChain()
+                }
+            }
+        }
+        val capturedBlocked = blockedNow
+        heldReplies.incrementAndGet()
+        handler.postDelayed({
+            heldReplies.decrementAndGet()
+            // Blocked set changed while holding: the app is no
+            // longer blocked (or the guard restarted) — its
+            // retransmit must not be refused by a stale reply.
+            if (running && blockedNow === capturedBlocked &&
+                replyAllowed()
+            ) {
+                writeTun(reply)
+            }
+        }, SwitchWindow.REPLY_HOLD_MS)
     }
 
     /** Bound RST/ICMP replies so a spamming app cannot make us flood. */
