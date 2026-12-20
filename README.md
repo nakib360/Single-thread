@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Version 1.0.0</strong> · APK ~299 KB · Android 10+ (minSdk 29) · arm64
+  <strong>Version 1.0.1</strong> · APK ~299 KB · Android 10+ (minSdk 29) · arm64
 </p>
 
 ## Why Single Thread?

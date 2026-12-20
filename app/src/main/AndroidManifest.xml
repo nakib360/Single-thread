@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nakib.singlethread"
-    android:versionCode="200" android:versionName="1.0.0">
+    android:versionCode="201" android:versionName="1.0.1">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
 
@@ -115,16 +115,21 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            android:label="@string/app_name" />
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher" />
 
         <service
             android:name=".UpdateDownloadService"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <!-- Daily update-check alarm + re-arm after reboot/update. -->
         <receiver
             android:name=".UpdateReceiver"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

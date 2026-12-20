@@ -405,7 +405,7 @@ class MainActivity : Activity() {
         // Updates card: auto-update toggle + manual check.
         val updates = card()
         updates.addView(sectionTitle(
-            t("আপডেট", "Updates"), R.drawable.ic_download))
+            t("আপডেট", "Updates"), android.R.drawable.stat_sys_download))
         val updateRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -485,7 +485,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.0.0"
+            text = "Single Thread · 1.0.1"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
