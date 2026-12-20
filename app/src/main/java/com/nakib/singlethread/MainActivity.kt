@@ -455,7 +455,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         checkRow.addView(bodyText(
-            "Single Thread ${UpdateCheck.currentVersion(this)}", 13.5f)
+            "Single Thread ${UpdateCheck.currentVersion(this@MainActivity)}", 13.5f)
             .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
         checkRow.addView(pillButton(
             t("এখনই যাচাই করো", "Check now"), filled = false) {
@@ -533,7 +533,7 @@ class MainActivity : Activity() {
         root.addView(about)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.0.3"
+            text = "Single Thread · ${UpdateCheck.currentVersion(this@MainActivity)}"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -904,6 +904,11 @@ class MainActivity : Activity() {
      * version for 24 h.
      */
     private fun showUpdatePopup(version: String, force: Boolean = false) {
+        // Stale popup guard: never offer same/older version.
+        if (!UpdateCheck.isNewer(version, UpdateCheck.currentVersion(this))) {
+            Prefs.setUpdateAvailable(this, null)
+            return
+        }
         if (isFinishing || isDestroyed) return
         if (!Prefs.updateCheckOn(this)) return
         if (updateDialog?.isShowing == true || updateDownloading) return
@@ -1004,6 +1009,11 @@ class MainActivity : Activity() {
 
     /** Download inside the popup: progress bar + % in the dialog. */
     private fun startPopupDownload(version: String) {
+        if (!UpdateCheck.isNewer(version, UpdateCheck.currentVersion(this))) {
+            Prefs.setUpdateAvailable(this, null)
+            updateDialog?.dismiss()
+            return
+        }
         val dialog = updateDialog
         if (dialog == null || !dialog.isShowing) {
             // Popup gone (e.g. permission round-trip recreated the

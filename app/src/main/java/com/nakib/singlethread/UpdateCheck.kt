@@ -94,6 +94,15 @@ object UpdateCheck {
         "https://github.com/$REPO/releases/download/" +
             "v$version/SingleThread-$version.apk"
 
+    fun currentVersionCode(context: Context): Long = try {
+        val info = context.packageManager
+            .getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else @Suppress("DEPRECATION") info.versionCode.toLong()
+    } catch (_: Exception) {
+        0L
+    }
+
     fun currentVersion(context: Context): String = try {
         context.packageManager
             .getPackageInfo(context.packageName, 0).versionName ?: "0"
@@ -375,6 +384,11 @@ object UpdateCheck {
     ): File? {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "SingleThread-$version.apk")
+        // Never keep APKs of other versions lying around: a stale
+        // file must not be installable later by any path.
+        dir.listFiles()?.forEach {
+            if (it.name != target.name) it.delete()
+        }
         if (target.exists() && verify(context, target, version)) {
             onProgress(100)
             return target
@@ -445,18 +459,46 @@ object UpdateCheck {
             val info = context.packageManager.getPackageArchiveInfo(
                 file.absolutePath, 0
             ) ?: return false
+            // Strictly newer by BOTH name and code: a same/older
+            // APK can never pass, whatever its filename claims.
+            val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") info.versionCode.toLong()
+            }
             info.packageName == context.packageName &&
                 info.versionName == version &&
-                isNewer(info.versionName, currentVersion(context))
+                isNewer(info.versionName, currentVersion(context)) &&
+                archiveCode > currentVersionCode(context)
         } catch (_: Exception) {
             false
         }
     }
 
+    /** Delete every cached update APK (old files never reuse). */
+    fun clearCachedApks(context: Context) {
+        try {
+            File(context.cacheDir, "updates").listFiles()
+                ?.forEach { it.delete() }
+        } catch (_: Exception) { /* best effort */ }
+    }
+
     /** Hand the verified APK to the system installer. */
     fun install(context: Context, file: File, version: String): Boolean {
+        // Last-moment re-verification: if the installed version
+        // has caught up (or passed) this file since download,
+        // refuse. Downgrade/same-version install is impossible.
+        if (!verify(context, file, version)) return false
         return try {
             val installer = context.packageManager.packageInstaller
+            // Abandon any earlier staged sessions of ours so a
+            // queued old confirmation can never install later.
+            try {
+                installer.mySessions.forEach { info ->
+                    try { installer.abandonSession(info.sessionId) }
+                    catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
             val params = PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL
             ).apply { setAppPackageName(context.packageName) }
@@ -507,6 +549,7 @@ class UpdateReceiver : BroadcastReceiver() {
                     nm.cancel(UpdateCheck.NOTIFICATION_ID)
                 } catch (_: Exception) {}
                 Prefs.setUpdateAvailable(context, null)
+                UpdateCheck.clearCachedApks(context)
                 UpdateCheck.scheduleDaily(context)
                 // If the update was started from the in-app popup
                 // while the user was inside the app, bring them
@@ -590,6 +633,7 @@ class UpdateReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 Prefs.setUpdateAvailable(context, null)
+                UpdateCheck.clearCachedApks(context)
                 UpdateCheck.notifyStatus(
                     context, "Single Thread updated",
                     "Version $version is installed"
