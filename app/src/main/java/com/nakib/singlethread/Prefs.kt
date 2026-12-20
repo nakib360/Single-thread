@@ -94,6 +94,24 @@ object Prefs {
             .putLong("update_dismissed_at", System.currentTimeMillis())
             .apply()
 
+    /**
+     * Set (commit, so it survives the process death an update
+     * causes) when the user starts an update from the in-app
+     * popup while inside the app. On MY_PACKAGE_REPLACED the new
+     * version relaunches the app so the user lands back inside
+     * instead of being thrown out. Notification/background
+     * updates never set this, so they never force the app open.
+     * Timestamped: a stale flag (>10 min) is ignored.
+     */
+    fun updateRelaunchAt(ctx: Context): Long =
+        prefs(ctx).getLong("update_relaunch_at", 0L)
+    fun setUpdateRelaunch(ctx: Context, on: Boolean) {
+        val e = prefs(ctx).edit()
+        if (on) e.putLong("update_relaunch_at", System.currentTimeMillis())
+        else e.remove("update_relaunch_at")
+        e.commit()
+    }
+
     fun bangla(ctx: Context): Boolean = prefs(ctx).getBoolean("bangla", true)
     fun setBangla(ctx: Context, v: Boolean) =
         prefs(ctx).edit().putBoolean("bangla", v).apply()

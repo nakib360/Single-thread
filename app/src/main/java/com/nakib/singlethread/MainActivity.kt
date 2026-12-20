@@ -533,7 +533,7 @@ class MainActivity : Activity() {
         root.addView(about)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.0.2"
+            text = "Single Thread · 1.0.3"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -914,8 +914,10 @@ class MainActivity : Activity() {
         ) return
 
         val message = TextView(this).apply {
-            text = "Single Thread $version is available. " +
-                "You are on ${UpdateCheck.currentVersion(this@MainActivity)}."
+            text = "Your app version is low. A new version is " +
+                "available with security fixes and feature " +
+                "improvements. Update now to stay protected and " +
+                "get the latest improvements."
             textSize = 15f
             setTextColor(ink)
             setLineSpacing(0f, 1.35f)
@@ -926,7 +928,14 @@ class MainActivity : Activity() {
             max = 100
             progress = 0
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            // Explicit accent tint + height: the platform default
+            // bar can be near-invisible on ColorOS dialogs.
+            progressTintList = ColorStateList.valueOf(accent)
+            progressBackgroundTintList =
+                ColorStateList.valueOf(accentSoft)
+            indeterminateTintList = ColorStateList.valueOf(accent)
+            minimumHeight = dp(6)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply {
                 topMargin = dp(16)
             }
         }
@@ -1011,11 +1020,13 @@ class MainActivity : Activity() {
         val progressText = views?.getOrNull(2) as? TextView
         val updateBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         val laterBtn = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
-        message?.text = "Downloading Single Thread $version…"
+        val startedAt = System.currentTimeMillis()
+        message?.text = "Downloading the update…"
         progress?.visibility = View.VISIBLE
-        progress?.isIndeterminate = true
+        progress?.isIndeterminate = false
+        progress?.progress = 0
         progressText?.visibility = View.VISIBLE
-        progressText?.text = "Downloading…"
+        progressText?.text = "Downloading… 0%"
         updateBtn.isEnabled = false
         laterBtn.isEnabled = false
         UpdateCheck.notifyProgress(this, version, -1)
@@ -1034,8 +1045,15 @@ class MainActivity : Activity() {
             runOnUiThread {
                 updateDownloading = false
                 if (!dialog.isShowing) {
-                    // User left; notification path carries on.
-                    if (file != null) UpdateCheck.install(this, file, version)
+                    // User left; notification path carries on. The
+                    // update still started in-app, so relaunch
+                    // after it installs.
+                    if (file != null) {
+                        Prefs.setUpdateRelaunch(this, true)
+                        if (!UpdateCheck.install(this, file, version)) {
+                            Prefs.setUpdateRelaunch(this, false)
+                        }
+                    }
                     return@runOnUiThread
                 }
                 if (file == null) {
@@ -1056,24 +1074,42 @@ class MainActivity : Activity() {
                 } else {
                     progress?.isIndeterminate = false
                     progress?.progress = 100
-                    progressText?.text = "Opening installer…"
+                    progressText?.text = "Downloading… 100%"
                     message?.text =
                         "Downloaded. Confirm the update to finish."
                     UpdateCheck.notifyProgress(
                         this, version, 100, "Opening installer…")
-                    val ok = UpdateCheck.install(this, file, version)
-                    if (ok) {
-                        dialog.dismiss()
-                    } else {
-                        message?.text = "Update failed. " +
-                            "Could not start the installer."
-                        updateBtn.text = "Try again"
-                        updateBtn.isEnabled = true
-                        laterBtn.isEnabled = true
-                        updateBtn.setOnClickListener {
-                            startPopupDownload(version)
+                    // The APK is small (and a verified copy may be
+                    // reused), so the download can finish before
+                    // the user ever sees progress. Keep the popup
+                    // with its full progress bar on screen briefly,
+                    // then hand over to the installer.
+                    val shownMs =
+                        System.currentTimeMillis() - startedAt
+                    val waitMs = (900L - shownMs).coerceAtLeast(350L)
+                    progressText?.postDelayed({
+                        if (!dialog.isShowing) return@postDelayed
+                        progressText.text = "Opening installer…"
+                        // Started from inside the app: after the
+                        // update installs, come back into the app
+                        // instead of being thrown out.
+                        Prefs.setUpdateRelaunch(this, true)
+                        val ok =
+                            UpdateCheck.install(this, file, version)
+                        if (ok) {
+                            dialog.dismiss()
+                        } else {
+                            Prefs.setUpdateRelaunch(this, false)
+                            message?.text = "Update failed. " +
+                                "Could not start the installer."
+                            updateBtn.text = "Try again"
+                            updateBtn.isEnabled = true
+                            laterBtn.isEnabled = true
+                            updateBtn.setOnClickListener {
+                                startPopupDownload(version)
+                            }
                         }
-                    }
+                    }, waitMs)
                 }
             }
         }.apply { isDaemon = true; name = "singlethread-popup-download" }

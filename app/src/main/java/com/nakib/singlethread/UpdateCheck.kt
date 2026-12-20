@@ -408,7 +408,7 @@ object UpdateCheck {
                         if (expected > 0) {
                             val pct = (total * 100 / expected).toInt()
                             val now = System.currentTimeMillis()
-                            if (pct != lastPct && now - lastAt >= 300) {
+                            if (pct != lastPct && now - lastAt >= 100) {
                                 lastPct = pct
                                 lastAt = now
                                 onProgress(pct)
@@ -508,6 +508,29 @@ class UpdateReceiver : BroadcastReceiver() {
                 } catch (_: Exception) {}
                 Prefs.setUpdateAvailable(context, null)
                 UpdateCheck.scheduleDaily(context)
+                // If the update was started from the in-app popup
+                // while the user was inside the app, bring them
+                // back into the new version instead of leaving
+                // them outside. Background/notification updates
+                // never set this flag, so they never force the
+                // app open. Stale flags (>10 min) are ignored.
+                val relaunchAt = Prefs.updateRelaunchAt(context)
+                if (relaunchAt > 0L) {
+                    Prefs.setUpdateRelaunch(context, false)
+                    if (System.currentTimeMillis() - relaunchAt <
+                        10L * 60 * 1000
+                    ) {
+                        try {
+                            context.startActivity(
+                                Intent(context, MainActivity::class.java)
+                                    .addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    )
+                            )
+                        } catch (_: Exception) { /* best effort */ }
+                    }
+                }
             }
             else -> {
                 UpdateCheck.scheduleDaily(context)
@@ -573,8 +596,10 @@ class UpdateReceiver : BroadcastReceiver() {
                 )
             }
             else -> {
-                // Cancelled or failed: tap retries (verified APK is
-                // reused, so no re-download in the common case).
+                // Cancelled or failed: no relaunch, tap retries
+                // (verified APK is reused, so no re-download in
+                // the common case).
+                Prefs.setUpdateRelaunch(context, false)
                 if (version.isNotEmpty()) {
                     UpdateCheck.notifyStatus(
                         context,
