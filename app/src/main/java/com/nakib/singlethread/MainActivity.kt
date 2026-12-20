@@ -484,8 +484,56 @@ class MainActivity : Activity() {
         )))
         root.addView(dns)
 
+        // About card, same pattern as HalkaBoard: a GitHub row
+        // (title "GitHub", subtitle "Source code on GitHub",
+        // chevron) that opens the repo. No developer name.
+        val about = card()
+        about.addView(sectionTitle(
+            t("সম্পর্কে", "About"), R.drawable.ic_shield))
+        val repoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(
+                android.R.attr.selectableItemBackground, tv, true)
+            setBackgroundResource(tv.resourceId)
+            setOnClickListener {
+                runCatching {
+                    startActivity(Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse(
+                            "https://github.com/nakib360/Single-thread")))
+                }.onFailure {
+                    Toast.makeText(this@MainActivity,
+                        "Could not open the link",
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        repoRow.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = "GitHub"
+                textSize = 15f
+                setTextColor(ink)
+                setPadding(0, 0, 0, dp(2))
+            })
+            addView(bodyText(
+                t("GitHub-এ সোর্স কোড", "Source code on GitHub"), 13f))
+        })
+        repoRow.addView(TextView(this).apply {
+            text = "›"
+            textSize = 22f
+            setTextColor(muted)
+            setPadding(dp(10), 0, 0, 0)
+        })
+        about.addView(repoRow)
+        root.addView(about)
+
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.0.1"
+            text = "Single Thread · 1.0.2"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
