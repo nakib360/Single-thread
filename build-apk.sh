@@ -36,11 +36,18 @@ mkdir -p app/src/main/assets
 rm -rf build/manual && mkdir -p build/manual/{res,gen,classes,dex}
 # 1. resources
 "$BT/aapt2" compile --dir app/src/main/res -o build/manual/res/res.zip
+# AGP-equivalent aapt2 link flags (canonical packaging since 1.1.22;
+# the Gradle daemon cannot run in this sandbox - its loopback TCP is
+# intercepted - so app/build.gradle is the reference and this script
+# mirrors AGP's output: uses-sdk + extractNativeLibs in the merged
+# manifest, no versioned vectors, resources.arsc stored).
 "$BT/aapt2" link -o build/manual/base.apk \
   -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
   --java build/manual/gen \
   --min-sdk-version 29 --target-sdk-version 34 \
+  --version-code 132 --version-name 1.1.22 \
+  --no-version-vectors \
   -A app/src/main/assets \
   build/manual/res/res.zip
 # 2. code (Kotlin + generated R.java)
@@ -102,10 +109,10 @@ zip -9 -q unsigned.apk lib/arm64-v8a/libsinglethread_core.so
 cd ../..
 # 5. align + sign
 "$BT/zipalign" -f 4 build/manual/unsigned.apk build/manual/aligned.apk
-# ColorOS quirk (see tools/align-resources.py): resources.arsc must
-# start 8-byte aligned or Settings/Usage lists fall back to the
-# package name + generic icon, even with a literal manifest label.
-python3 tools/align-resources.py build/manual/aligned.apk
+# NOTE: 1.1.21 padded resources.arsc to 8-byte alignment on a
+# ColorOS-quirk theory; the user fresh-installed it and the name/
+# logo were still wrong, so the theory is disproven and the padding
+# (non-canonical zip extra field) is removed. Plain zipalign, as AGP.
 "$BT/zipalign" -c 4 build/manual/aligned.apk
 # Sign with ALL schemes (v1 JAR + v2 + v3): v3-only APKs fail to
 # install ("the app wasn't installed") on some Realme/Android

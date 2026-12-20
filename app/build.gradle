@@ -1,0 +1,71 @@
+// Canonical Gradle/AGP build (1.1.22+). The manual build-apk.sh
+// pipeline produced structurally valid APKs (aapt2 badging resolved
+// label/icon correctly in every version), yet ColorOS Settings /
+// Usage-access lists kept falling back to the package name + generic
+// icon for 1.1.20/1.1.21 while 1.1.19 displayed correctly, with
+// resources/icon/manifest byte-identical between them. Rather than
+// keep guessing at OEM quirks in a hand-rolled packaging pipeline,
+// releases are now packaged by AGP exactly like a standard Android
+// app: manifest merger, aapt2, R8, zipalign and signing all run
+// through the official toolchain.
+def singleThreadKeystorePassword = System.getenv('SINGLETHREAD_KEYSTORE_PASSWORD')
+if (!singleThreadKeystorePassword && gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }) {
+    throw new GradleException('SINGLETHREAD_KEYSTORE_PASSWORD is not set; export it before building a release APK')
+}
+
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.nakib.singlethread'
+    compileSdk 34
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId 'com.nakib.singlethread'
+        minSdk 29
+        targetSdk 34
+        versionCode 132
+        versionName '1.1.22'
+        // arm64 only: target phone is a 64-bit Realme C11 (Helio G35).
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('../singlethread.keystore')
+            storePassword singleThreadKeystorePassword
+            keyAlias 'singlethread'
+            keyPassword singleThreadKeystorePassword
+            // Same schemes as every previous release (v1+v2+v3):
+            // v3-only APKs fail to install on some Realme installers.
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            // Resource shrinking stays OFF: the density PNG mipmaps
+            // exist precisely so OEM Settings lists can load the
+            // icon without the adaptive-icon path; do not let the
+            // shrinker second-guess which densities are "used".
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    // Legacy packaging: .so compressed in the APK and extracted at
+    // install (extractNativeLibs defaults to true), same as the
+    // manual pipeline and ~440 KB smaller than storing it raw.
+    packaging { jniLibs { useLegacyPackaging = true } }
+}

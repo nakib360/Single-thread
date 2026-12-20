@@ -6,3 +6,6 @@ rust-core/.cargo/
 app/src/main/jniLibs/
 *.apk
 *.idsig
+.gradle/
+app/build/
+local.properties
