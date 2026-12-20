@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nakib.singlethread"
-    android:versionCode="128" android:versionName="1.1.18">
+    android:versionCode="129" android:versionName="1.1.19">
 
     <!-- Foreground service so the guard survives in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -44,17 +44,18 @@
         </intent>
     </queries>
 
-    <!-- Standard Android Studio icon pattern: @mipmap/ic_launcher
-         resolves to the adaptive icon (mipmap-anydpi-v26) on
-         Android 8+ and to density PNGs in every other loader, and
-         the label is @string/app_name in the default config.
-         Earlier non-standard patterns (@drawable vector only, then
-         PNG-only @mipmap/ic_app with no anydpi variant) left
-         ColorOS Settings screens showing the package name and a
-         shrunken/generic icon while the launcher looked fine. -->
+    <!-- Label is a LITERAL string, not @string/app_name: it becomes
+         nonLocalizedLabel, so Settings/Usage-access lists can show
+         "Single Thread" without loading this app's resources at
+         all. On the target ColorOS phone those lists kept showing
+         the package name with a resource-reference label even
+         though aapt2 badging resolved it correctly, while the
+         launcher (which loads resources) was fine. Icon stays the
+         standard pattern: @mipmap/ic_launcher = adaptive icon
+         (mipmap-anydpi-v26) + density PNGs for other loaders. -->
     <application
         android:name=".GuardApp"
-        android:label="@string/app_name"
+        android:label="Single Thread"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
@@ -64,7 +65,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="Single Thread"
             android:icon="@mipmap/ic_launcher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -79,7 +80,7 @@
              exported=false was why Always-on never revived the guard. -->
         <service
             android:name=".ThreadVpnService"
-            android:label="@string/app_name"
+            android:label="Single Thread"
             android:exported="true"
             android:stopWithTask="false"
             android:foregroundServiceType="specialUse"
