@@ -61,6 +61,39 @@ object Prefs {
     fun setReviveAttempts(ctx: Context, v: Int) =
         prefs(ctx).edit().putInt("revive_attempts", v).commit()
 
+    /**
+     * Auto-update check (GitHub Releases, at most once a day).
+     * On by default; when off, the app makes no update requests.
+     */
+    fun updateCheckOn(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("update_check_on", true)
+    fun setUpdateCheckOn(ctx: Context, v: Boolean) =
+        prefs(ctx).edit().putBoolean("update_check_on", v).apply()
+
+    /** Newer version known to exist, cached for the in-app popup. */
+    fun updateAvailable(ctx: Context): String? =
+        prefs(ctx).getString("update_available_version", null)
+    fun setUpdateAvailable(ctx: Context, v: String?) {
+        val e = prefs(ctx).edit()
+        if (v == null) e.remove("update_available_version")
+        else e.putString("update_available_version", v)
+        e.apply()
+    }
+
+    /**
+     * Popup dismissed with "Later": do not nag again for the same
+     * version within 24 h. A newer version always shows.
+     */
+    fun updateDismissedVersion(ctx: Context): String? =
+        prefs(ctx).getString("update_dismissed_version", null)
+    fun updateDismissedAt(ctx: Context): Long =
+        prefs(ctx).getLong("update_dismissed_at", 0L)
+    fun setUpdateDismissed(ctx: Context, version: String) =
+        prefs(ctx).edit()
+            .putString("update_dismissed_version", version)
+            .putLong("update_dismissed_at", System.currentTimeMillis())
+            .apply()
+
     fun bangla(ctx: Context): Boolean = prefs(ctx).getBoolean("bangla", true)
     fun setBangla(ctx: Context, v: Boolean) =
         prefs(ctx).edit().putBoolean("bangla", v).apply()

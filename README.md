@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <strong>Version 1.1.9</strong> · APK ~225 KB · Android 10+ (minSdk 29) · arm64
+  <strong>Version 1.0.0</strong> · APK ~299 KB · Android 10+ (minSdk 29) · arm64
 </p>
 
 ## Why Single Thread?
@@ -22,7 +22,7 @@ moment, only the foreground app (plus your whitelist) can use the
 internet. Background apps are refused fast, so they stop retrying
 and stop fighting for RAM.
 
-- **~225 KB APK** — R8-minified, single arm64 native library
+- **~299 KB APK** — R8-minified, single arm64 native library
 - **Rust core** — packet decisions and the packet engine run in a
   small native library; Kotlin is only the Android shell
 - **No account, no server, no telemetry** — everything stays on the
@@ -67,8 +67,8 @@ This is a hard rule of the design:
   and is refused like other traffic; browsers then fall back to the
   system resolver, which is unaffected.
 
-The `INTERNET` permission exists only for that DNS forwarding.
-Nothing else is sent anywhere.
+The `INTERNET` permission exists for that DNS forwarding and for
+the auto-update check below. Nothing else is sent anywhere.
 
 ## Features
 
@@ -93,6 +93,13 @@ Nothing else is sent anywhere.
 - **English / Bangla UI** — in-app language toggle
 - **Auto-restart after reboot** — enable Always-on VPN for best
   results (do **not** enable "Block connections without VPN")
+- **Auto-update** — once a day the app checks GitHub Releases for
+  a newer version. If one exists you get a notification (tap to
+  download with progress in the notification, no app opening), and
+  opening the app shows an "Update available" popup whose
+  "Update now" button downloads with progress inside the popup
+  itself. Both end at the system installer, which you confirm.
+  Turn it off in the Updates card and no check ever runs
 
 ## Install
 
@@ -118,7 +125,7 @@ Nothing else is sent anywhere.
 
 | Layer | What it does |
 |---|---|
-| Kotlin (thin) | `ThreadVpnService` (local VPN, foreground detection, DNS forwarding), `MainActivity` (setup, whitelist, settings), boot/job receivers |
+| Kotlin (thin) | `ThreadVpnService` (local VPN, foreground detection, DNS forwarding), `MainActivity` (setup, whitelist, settings, update popup), `UpdateCheck` (GitHub Release auto-update), boot/job receivers |
 | Rust core (`rust-core/`) | Blocked-set decision + packet engine (IPv4/IPv6 parsing, refuse-packet generation), compiled to `libsinglethread_core.so`, called via JNI with zero external crates |
 
 - minSdk 29 (Android 10), targetSdk 34, ABI: arm64-v8a

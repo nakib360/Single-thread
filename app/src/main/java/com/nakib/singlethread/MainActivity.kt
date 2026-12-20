@@ -1,6 +1,7 @@
 package com.nakib.singlethread
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.content.ComponentName
@@ -26,6 +27,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -56,6 +58,10 @@ class MainActivity : Activity() {
             statusHandler.postDelayed(this, 2_000L)
         }
     }
+    private var updateDialog: AlertDialog? = null
+    private var updateDownloading = false
+    private var pendingUpdateVersion: String? = null
+    private var awaitingInstallPermission = false
     private lateinit var whitelistList: LinearLayout
     private var allApps: List<Pair<String, String>> = emptyList()
     private var searchQuery = ""
@@ -77,10 +83,25 @@ class MainActivity : Activity() {
         bn = Prefs.bangla(this)
         allApps = launchableApps()
         buildUi()
+        // Auto-update: daily alarm + app-open check (at most once
+        // per 24 h). A known update pops up in the centre of the
+        // app; the guard path never waits on this.
+        UpdateCheck.scheduleDaily(this)
+        UpdateCheck.maybeRequestNotificationPermission(this)
+        UpdateCheck.maybeCheck(this, onUpdate = { version ->
+            showUpdatePopup(version)
+        })
     }
 
     override fun onResume() {
         super.onResume()
+        if (awaitingInstallPermission) {
+            awaitingInstallPermission = false
+            val version = pendingUpdateVersion
+            if (version != null && UpdateCheck.canInstall(this)) {
+                startPopupDownload(version)
+            }
+        }
         // Opening the app is itself a revive path: if the guard was
         // killed in background, restart it right away (foreground
         // start is always allowed) instead of showing a false ON.
@@ -381,6 +402,75 @@ class MainActivity : Activity() {
         white.addView(whitelistList)
         root.addView(white)
 
+        // Updates card: auto-update toggle + manual check.
+        val updates = card()
+        updates.addView(sectionTitle(
+            t("আপডেট", "Updates"), R.drawable.ic_download))
+        val updateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        updateRow.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = t("Auto-update যাচাই", "Auto-update check")
+                textSize = 15f
+                setTextColor(ink)
+                setPadding(0, 0, 0, dp(2))
+            })
+            addView(bodyText(t(
+                "দিনে একবার নতুন version আছে কিনা দেখে। থাকলে notification " +
+                    "আসবে, আর অ্যাপে ঢুকলে popup দেখাবে।",
+                "Checks once a day for a new version. If one exists " +
+                    "you get a notification, and a popup when you " +
+                    "open the app."), 13f))
+        })
+        updateRow.addView(Switch(this).apply {
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked),
+                    intArrayOf()),
+                intArrayOf(Color.WHITE, Color.parseColor("#FAFAFA")))
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked),
+                    intArrayOf()),
+                intArrayOf(accent, Color.parseColor("#CBD3CF")))
+            isChecked = Prefs.updateCheckOn(this@MainActivity)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setUpdateCheckOn(this@MainActivity, on)
+                UpdateCheck.scheduleDaily(this@MainActivity)
+                if (on) {
+                    UpdateCheck.maybeRequestNotificationPermission(
+                        this@MainActivity)
+                    UpdateCheck.maybeCheck(this@MainActivity,
+                        force = true,
+                        onUpdate = { v -> showUpdatePopup(v) })
+                }
+            }
+        })
+        updates.addView(updateRow)
+        updates.addView(divider())
+        val checkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        checkRow.addView(bodyText(
+            "Single Thread ${UpdateCheck.currentVersion(this)}", 13.5f)
+            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        checkRow.addView(pillButton(
+            t("এখনই যাচাই করো", "Check now"), filled = false) {
+            Toast.makeText(this, "Checking for updates…",
+                Toast.LENGTH_SHORT).show()
+            UpdateCheck.maybeCheck(this, force = true,
+                onResult = { message ->
+                    Toast.makeText(this, message,
+                        Toast.LENGTH_LONG).show()
+                },
+                onUpdate = { v -> showUpdatePopup(v, force = true) })
+        })
+        updates.addView(checkRow)
+        root.addView(updates)
+
         // DNS note + version footer.
         val dns = card()
         dns.addView(sectionTitle("DNS", R.drawable.ic_globe))
@@ -395,7 +485,7 @@ class MainActivity : Activity() {
         root.addView(dns)
 
         root.addView(TextView(this).apply {
-            text = "Single Thread · 1.1.22"
+            text = "Single Thread · 1.0.0"
             textSize = 11.5f
             setTextColor(muted)
             gravity = Gravity.CENTER
@@ -755,6 +845,191 @@ class MainActivity : Activity() {
         // Status flips once the service writes Prefs; refresh shortly.
         toggleBtn.postDelayed({ refreshStatus() }, 400)
         refreshStatus()
+    }
+
+    // ------------------------------------------------------- update popup
+
+    /**
+     * Centred "Update available" popup (always English). "Update
+     * now" downloads with progress inside this same popup, then
+     * opens the system installer. "Later" hides it for this
+     * version for 24 h.
+     */
+    private fun showUpdatePopup(version: String, force: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        if (!Prefs.updateCheckOn(this)) return
+        if (updateDialog?.isShowing == true || updateDownloading) return
+        if (!force &&
+            Prefs.updateDismissedVersion(this) == version &&
+            System.currentTimeMillis() - Prefs.updateDismissedAt(this) <
+                24L * 60 * 60 * 1000
+        ) return
+
+        val message = TextView(this).apply {
+            text = "Single Thread $version is available. " +
+                "You are on ${UpdateCheck.currentVersion(this@MainActivity)}."
+            textSize = 15f
+            setTextColor(ink)
+            setLineSpacing(0f, 1.35f)
+        }
+        val progress = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(16)
+            }
+        }
+        val progressText = bodyText("", 13.5f).apply {
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(4))
+            addView(message)
+            addView(progress)
+            addView(progressText)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Update available")
+            .setView(content)
+            .setCancelable(false)
+            .setNegativeButton("Later") { _, _ ->
+                Prefs.setUpdateDismissed(this, version)
+            }
+            .setPositiveButton("Update now", null)
+            .create()
+        dialog.setOnShowListener {
+            val updateBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val laterBtn = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            updateBtn.setTextColor(accent)
+            laterBtn.setTextColor(muted)
+            updateBtn.setOnClickListener {
+                if (!UpdateCheck.canInstall(this)) {
+                    message.text = "To update itself, Single Thread " +
+                        "needs permission to install apps. You can " +
+                        "turn this off again in Settings."
+                    updateBtn.text = "Open Settings"
+                    updateBtn.setOnClickListener {
+                        pendingUpdateVersion = version
+                        awaitingInstallPermission = true
+                        // Keep the popup (and its progress) alive
+                        // behind Settings; onResume continues.
+                        runCatching {
+                            startActivity(Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")))
+                        }.onFailure {
+                            awaitingInstallPermission = false
+                            Toast.makeText(this,
+                                "Could not open Settings",
+                                Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return@setOnClickListener
+                }
+                startPopupDownload(version)
+            }
+        }
+        dialog.setOnDismissListener {
+            if (updateDialog === dialog) updateDialog = null
+        }
+        // Stash views for the download callbacks.
+        dialog.window?.decorView?.tag =
+            arrayOf(message, progress, progressText)
+        updateDialog = dialog
+        dialog.show()
+    }
+
+    /** Download inside the popup: progress bar + % in the dialog. */
+    private fun startPopupDownload(version: String) {
+        val dialog = updateDialog
+        if (dialog == null || !dialog.isShowing) {
+            // Popup gone (e.g. permission round-trip recreated the
+            // activity): fall back to the notification path.
+            UpdateCheck.startDownload(this, version)
+            return
+        }
+        if (updateDownloading) return
+        updateDownloading = true
+        @Suppress("UNCHECKED_CAST")
+        val views = dialog.window?.decorView?.tag as? Array<View>
+        val message = views?.getOrNull(0) as? TextView
+        val progress = views?.getOrNull(1) as? ProgressBar
+        val progressText = views?.getOrNull(2) as? TextView
+        val updateBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        val laterBtn = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+        message?.text = "Downloading Single Thread $version…"
+        progress?.visibility = View.VISIBLE
+        progress?.isIndeterminate = true
+        progressText?.visibility = View.VISIBLE
+        progressText?.text = "Downloading…"
+        updateBtn.isEnabled = false
+        laterBtn.isEnabled = false
+        UpdateCheck.notifyProgress(this, version, -1)
+
+        Thread {
+            val file = UpdateCheck.downloadAndVerify(this, version) { pct ->
+                UpdateCheck.notifyProgress(this, version, pct)
+                runOnUiThread {
+                    if (dialog.isShowing) {
+                        progress?.isIndeterminate = false
+                        progress?.progress = pct
+                        progressText?.text = "Downloading… $pct%"
+                    }
+                }
+            }
+            runOnUiThread {
+                updateDownloading = false
+                if (!dialog.isShowing) {
+                    // User left; notification path carries on.
+                    if (file != null) UpdateCheck.install(this, file, version)
+                    return@runOnUiThread
+                }
+                if (file == null) {
+                    message?.text = "Download failed. " +
+                        "Check your connection and try again."
+                    progress?.visibility = View.GONE
+                    progressText?.visibility = View.GONE
+                    updateBtn.text = "Try again"
+                    updateBtn.isEnabled = true
+                    laterBtn.isEnabled = true
+                    updateBtn.setOnClickListener {
+                        startPopupDownload(version)
+                    }
+                    UpdateCheck.notifyStatus(
+                        this, "Download failed",
+                        "Check your connection. Tap to try again",
+                        retryVersion = version, autoCancel = false)
+                } else {
+                    progress?.isIndeterminate = false
+                    progress?.progress = 100
+                    progressText?.text = "Opening installer…"
+                    message?.text =
+                        "Downloaded. Confirm the update to finish."
+                    UpdateCheck.notifyProgress(
+                        this, version, 100, "Opening installer…")
+                    val ok = UpdateCheck.install(this, file, version)
+                    if (ok) {
+                        dialog.dismiss()
+                    } else {
+                        message?.text = "Update failed. " +
+                            "Could not start the installer."
+                        updateBtn.text = "Try again"
+                        updateBtn.isEnabled = true
+                        laterBtn.isEnabled = true
+                        updateBtn.setOnClickListener {
+                            startPopupDownload(version)
+                        }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "singlethread-popup-download" }
+            .start()
     }
 
     companion object {

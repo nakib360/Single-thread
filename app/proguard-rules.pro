@@ -6,3 +6,6 @@
 -dontwarn org.jetbrains.annotations.**
 -keep class com.nakib.singlethread.GuardJobService { *; }
 -keep class com.nakib.singlethread.GuardApp { *; }
+-keep class com.nakib.singlethread.UpdateReceiver { *; }
+-keep class com.nakib.singlethread.UpdateDownloadService { *; }
+-keep class com.nakib.singlethread.UpdateActivity { *; }
