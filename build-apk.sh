@@ -102,6 +102,11 @@ zip -9 -q unsigned.apk lib/arm64-v8a/libsinglethread_core.so
 cd ../..
 # 5. align + sign
 "$BT/zipalign" -f 4 build/manual/unsigned.apk build/manual/aligned.apk
+# ColorOS quirk (see tools/align-resources.py): resources.arsc must
+# start 8-byte aligned or Settings/Usage lists fall back to the
+# package name + generic icon, even with a literal manifest label.
+python3 tools/align-resources.py build/manual/aligned.apk
+"$BT/zipalign" -c 4 build/manual/aligned.apk
 # Sign with ALL schemes (v1 JAR + v2 + v3): v3-only APKs fail to
 # install ("the app wasn't installed") on some Realme/Android
 # installer versions. Same keystore, so updates install over the
